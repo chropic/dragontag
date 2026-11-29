@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from sqlmodel import select
@@ -132,7 +133,8 @@ def test_repairs_all_roots_unindexed_audio_and_sidecars_once_on_overlapping_root
     calls = _repair_fakes(monkeypatch)
     _settings(monkeypatch)
 
-    result = actions.repair_ttml_all_libraries()
+    ctx = Mock()
+    result = actions.repair_ttml_all_libraries(ctx)
 
     assert result == {
         "scanned": 4,
@@ -145,6 +147,10 @@ def test_repairs_all_roots_unindexed_audio_and_sidecars_once_on_overlapping_root
     assert len(calls) == 3
     assert sidecar.read_text(encoding="utf-8") == '<p begin="1">words</p>'
     assert result["repaired_audio"] + result["repaired_sidecars"] == 4
+    ctx.log.assert_any_call(f"Scanning {roots[0]}")
+    ctx.log.assert_any_call(f"Scanning {roots[1]}")
+    ctx.log.assert_any_call(f"Repaired TTML: {first}")
+    ctx.log.assert_any_call(f"Repaired TTML: {sidecar}")
 
     # The walk includes unindexed files but does not populate or refresh Track rows.
     with session() as s:

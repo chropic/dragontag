@@ -1,4 +1,6 @@
 """Lyrics provider selection and timing conversion stay conservative/offline."""
+import xml.etree.ElementTree as ET
+
 from dragontag.app.config import UserSettings
 from dragontag.app.db import session
 from dragontag.app.ingest import pipeline
@@ -7,6 +9,8 @@ from dragontag.app.models import Job, JobStatus
 from dragontag.app.tagging import lyrics_fetcher
 from dragontag.app.tagging.lyrics_fetcher import _hit_matches, _parse
 from dragontag.app.tagging.lyrics_format import (
+    repair_ttml_paragraph_starts,
+    timed_items_to_ttml,
     timed_lines_to_ttml,
     ttml_to_id3_items,
     ttml_to_line_ttml,
@@ -14,6 +18,68 @@ from dragontag.app.tagging.lyrics_format import (
     ttml_timing_level,
 )
 from dragontag.app.tagging.schema import TrackTags
+
+_TTML_NS = "http://www.w3.org/ns/ttml"
+
+
+def _clock(ms):
+    hours, rem = divmod(ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def _synthetic_word_ttml(
+    *,
+    strong=3,
+    other_word=0,
+    line_only=0,
+    earliest=2_000,
+    paragraph_end=None,
+    prefix="",
+    repaired=False,
+    broad_before_bogus=False,
+):
+    q = prefix
+    paragraphs = []
+    for index in range(strong + other_word):
+        is_strong = index < strong
+        is_broad = broad_before_bogus and index == strong
+        line_earliest = 5 if is_broad else earliest
+        latest_end = line_earliest + 2_000
+        line_end = latest_end if paragraph_end is None else paragraph_end
+        paragraph_start = 9 if is_strong or is_broad else 10
+        if repaired and is_strong:
+            paragraph_start = earliest
+        elif repaired and is_broad:
+            paragraph_start = line_earliest
+        paragraphs.append(
+            f'<{q}p x:keep="a&amp;b" begin = \'{_clock(paragraph_start)}\' '
+            f'end="{_clock(line_end)}">'
+            f'<{q}span begin="{_clock(line_earliest)}" '
+            f'end="{_clock(line_earliest + 500)}">alpha</{q}span>'
+            f'&amp; &#x200B; '
+            f'<{q}span begin="{_clock(line_earliest + 1_000)}" '
+            f'end="{_clock(latest_end)}">omega</{q}span>'
+            f'</{q}p>'
+        )
+    paragraphs.extend(
+        f'<{q}p begin="00:00:10.000" end="00:00:11.000">line {index}</{q}p>'
+        for index in range(line_only)
+    )
+    namespace = (
+        f'xmlns:{prefix[:-1]}="{_TTML_NS}" '
+        if prefix
+        else f'xmlns="{_TTML_NS}" '
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<{q}tt {namespace}xmlns:x="urn:keep" xml:lang="und">'
+        '<head><!-- preserve café and comments --></head>'
+        f'<{q}body><{q}div x:space="preserve">'
+        + "\n".join(paragraphs)
+        + f'</{q}div></{q}body></{q}tt>'
+    )
 
 
 def test_enhanced_lrc_is_preserved_verbatim():
@@ -54,7 +120,7 @@ def test_word_timing_becomes_ttml_without_losing_milliseconds_or_punctuation():
     ttml = timed_lines_to_ttml(
         [{
             "text": "Hello, & world!",
-            "start": 1200,
+            "start": 1100,
             "end": 2500,
             "words": [
                 {"text": "Hello,", "start": 1200, "end": 1750},
@@ -65,12 +131,251 @@ def test_word_timing_becomes_ttml_without_losing_milliseconds_or_punctuation():
         word_timing=True,
     )
     assert ttml is not None
-    assert 'begin="00:00:01.200"' in ttml
-    assert 'end="00:00:01.750">Hello,</span>' in ttml
+    paragraph = ET.fromstring(ttml).find(f".//{{{_TTML_NS}}}p")
+    assert paragraph is not None
+    spans = paragraph.findall(f"{{{_TTML_NS}}}span")
+    assert paragraph.attrib == {"begin": "00:00:01.100", "end": "00:00:02.500"}
+    assert [span.attrib for span in spans] == [
+        {"begin": "00:00:01.200", "end": "00:00:01.750"},
+        {"begin": "00:00:01.700", "end": "00:00:01.750"},
+        {"begin": "00:00:01.750", "end": "00:00:02.500"},
+    ]
     assert "&amp;" in ttml
     assert ttml_to_plain_text(ttml) == "Hello, & world!"
     assert ttml_to_id3_items(ttml) == [("Hello,", 1200), ("&", 1700), ("world!", 1750)]
     assert ttml_timing_level(ttml) == "word"
+
+
+def test_alignment_failure_after_one_token_keeps_line_timestamp_and_plain_fallback():
+    ttml = timed_lines_to_ttml(
+        [{
+            "text": "known token",
+            "start": 12_345,
+            "end": 14_000,
+            "words": [
+                {"text": "known", "start": 12_345, "end": 13_000},
+                {"text": "missing", "start": 13_000, "end": 14_000},
+            ],
+        }],
+        word_timing=True,
+    )
+    assert ttml is not None
+    paragraph = ET.fromstring(ttml).find(f".//{{{_TTML_NS}}}p")
+    assert paragraph is not None
+    assert paragraph.attrib == {"begin": "00:00:12.345", "end": "00:00:14.000"}
+    assert not paragraph.findall(f"{{{_TTML_NS}}}span")
+    assert "".join(paragraph.itertext()) == "known token"
+
+
+def test_timed_items_to_ttml_still_uses_each_provider_timestamp():
+    ttml = timed_items_to_ttml([("first", 1_234), ("second", 2_345)])
+    assert ttml is not None
+    paragraphs = ET.fromstring(ttml).findall(f".//{{{_TTML_NS}}}p")
+    assert [paragraph.attrib["begin"] for paragraph in paragraphs] == [
+        "00:00:01.234",
+        "00:00:02.345",
+    ]
+
+
+def test_repair_edits_only_strong_word_paragraph_begins_and_preserves_xml():
+    source = _synthetic_word_ttml(strong=3, line_only=8, prefix="t:")
+    expected = _synthetic_word_ttml(
+        strong=3, line_only=8, prefix="t:", repaired=True
+    )
+
+    repaired = repair_ttml_paragraph_starts(source)
+
+    assert repaired == expected
+    assert repair_ttml_paragraph_starts(repaired) == repaired
+    root = ET.fromstring(repaired)
+    paragraphs = root.findall(f".//{{{_TTML_NS}}}p")
+    word_paragraphs = paragraphs[:3]
+    assert [paragraph.attrib["begin"] for paragraph in word_paragraphs] == [
+        "00:00:02.000",
+    ] * 3
+    assert [span.attrib["begin"] for span in word_paragraphs[0]] == [
+        "00:00:02.000",
+        "00:00:03.000",
+    ]
+    assert [paragraph.attrib["begin"] for paragraph in paragraphs[3:]] == [
+        "00:00:10.000",
+    ] * 8
+
+
+def test_repair_handles_zero_start_long_span_and_line_only_paragraph():
+    source = _synthetic_word_ttml(strong=3, line_only=1)
+    first_line = (
+        '<p begin="00:00:00.005" end="00:00:12.000">'
+        '<span begin="00:00:00.000" end="00:00:10.000">long</span> '
+        '<span begin="00:00:11.000" end="00:00:12.000">end</span>'
+        '</p>'
+    )
+    repaired_first_line = first_line.replace(
+        'begin="00:00:00.005"',
+        'begin="00:00:00.000"',
+        1,
+    )
+    source = source.replace(
+        '<div x:space="preserve">',
+        '<div x:space="preserve">' + first_line,
+        1,
+    )
+    expected = _synthetic_word_ttml(strong=3, line_only=1, repaired=True).replace(
+        '<div x:space="preserve">',
+        '<div x:space="preserve">' + repaired_first_line,
+        1,
+    )
+
+    repaired = repair_ttml_paragraph_starts(source)
+
+    assert repaired == expected
+    before = ET.fromstring(source).findall(f".//{{{_TTML_NS}}}p")
+    after = ET.fromstring(repaired).findall(f".//{{{_TTML_NS}}}p")
+    assert before[0][0].attrib["begin"] == "00:00:00.000"
+    assert before[0][0].attrib["end"] == after[0][0].attrib["end"] == "00:00:10.000"
+    assert before[0].attrib["end"] == after[0].attrib["end"] == "00:00:12.000"
+    assert [span.attrib for p in before for span in p] == [
+        span.attrib for p in after for span in p
+    ]
+    assert not after[-1].findall(f"{{{_TTML_NS}}}span")
+
+
+def test_repair_also_updates_broad_match_with_earlier_span_start():
+    source = _synthetic_word_ttml(
+        strong=3, other_word=1, broad_before_bogus=True
+    )
+    expected = _synthetic_word_ttml(
+        strong=3,
+        other_word=1,
+        broad_before_bogus=True,
+        repaired=True,
+    )
+
+    repaired = repair_ttml_paragraph_starts(source)
+
+    assert repaired == expected
+    before = ET.fromstring(source).findall(f".//{{{_TTML_NS}}}p")
+    after = ET.fromstring(repaired).findall(f".//{{{_TTML_NS}}}p")
+    assert [p.attrib["begin"] for p in after] == [
+        "00:00:02.000",
+        "00:00:02.000",
+        "00:00:02.000",
+        "00:00:00.005",
+    ]
+    assert [span.attrib for p in before for span in p] == [
+        span.attrib for p in after for span in p
+    ]
+    assert before[3].attrib["begin"] == "00:00:00.009"
+    assert before[3][0].attrib["begin"] == "00:00:00.005"
+    assert after[3].attrib["begin"] == "00:00:00.005"
+    assert after[3][0].attrib["begin"] == "00:00:00.005"
+
+
+def test_repair_handles_syllables_entities_overlap_and_later_single_span():
+    source = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<tt xmlns="{_TTML_NS}"><head><!-- keep --></head><body><div>'
+        '<p begin="00:00:00.009" end="00:00:05.010">  '
+        '<span begin="00:00:02.000" end="00:00:02.500">sy</span>'
+        '<span begin="00:00:02.500" end="00:00:03.000">lla</span>'
+        '&amp;&#x200B;'
+        '<span begin="00:00:03.000" end="00:00:05.010">ble!</span>'
+        '</p>'
+        '<p begin="00:00:00.004" end="00:00:07.000">'
+        '<span begin="00:00:05.000" end="00:00:06.000">over</span>'
+        '<span begin="00:00:06.000" end="00:00:07.000">lap</span>'
+        '</p>'
+        '<p begin="00:00:00.006" end="00:00:10.000">'
+        '<span begin="00:00:08.000" end="00:00:09.000">alpha</span> '
+        '<span begin="00:00:09.000" end="00:00:10.000">omega</span>'
+        '</p>'
+        '<p begin="00:00:00.001" end="00:00:03.000">'
+        '<span begin="00:00:00.000" end="00:00:00.500">a</span>'
+        '<span begin="00:00:02.000" end="00:00:03.000">b</span>'
+        '</p>'
+        '<p begin="00:00:00.000" end="00:00:04.000">'
+        '<span begin="00:00:03.000" end="00:00:04.000">single</span>'
+        '</p>'
+        '</div></body></tt>'
+    )
+    expected = source
+    for old, new, end in (
+        ("00:00:00.009", "00:00:02.000", "00:00:05.010"),
+        ("00:00:00.004", "00:00:05.000", "00:00:07.000"),
+        ("00:00:00.006", "00:00:08.000", "00:00:10.000"),
+        ("00:00:00.001", "00:00:00.000", "00:00:03.000"),
+        ("00:00:00.000", "00:00:03.000", "00:00:04.000"),
+    ):
+        expected = expected.replace(
+            f'<p begin="{old}" end="{end}">',
+            f'<p begin="{new}" end="{end}">',
+            1,
+        )
+
+    repaired = repair_ttml_paragraph_starts(source)
+
+    assert repaired == expected
+    before = ET.fromstring(source).findall(f".//{{{_TTML_NS}}}p")
+    after = ET.fromstring(repaired).findall(f".//{{{_TTML_NS}}}p")
+    assert [p.attrib["begin"] for p in after] == [
+        "00:00:02.000",
+        "00:00:05.000",
+        "00:00:08.000",
+        "00:00:00.000",
+        "00:00:03.000",
+    ]
+    assert [span.attrib for p in before for span in p] == [
+        span.attrib for p in after for span in p
+    ]
+    assert before[3].attrib["begin"] == "00:00:00.001"
+    assert before[3][0].attrib["begin"] == "00:00:00.000"
+    assert before[4].attrib["begin"] == "00:00:00.000"
+    assert before[0][0].attrib["end"] == "00:00:02.500"
+    assert before[0][1].attrib["begin"] == "00:00:02.500"
+    assert before[0][-1].attrib["end"] == "00:00:05.010"
+    assert before[1][0].attrib["begin"] == "00:00:05.000"
+    assert after[3].attrib["begin"] == "00:00:00.000"
+    assert after[4].attrib["begin"] == "00:00:03.000"
+
+
+def test_repair_requires_three_strong_matches_and_a_strict_majority():
+    singleton = _synthetic_word_ttml(strong=1)
+    tied = _synthetic_word_ttml(strong=3, other_word=3)
+    assert repair_ttml_paragraph_starts(singleton) == singleton
+    assert repair_ttml_paragraph_starts(tied) == tied
+
+
+def test_repair_rejects_unsafe_or_ambiguous_ttml_without_changing_it():
+    source = _synthetic_word_ttml(line_only=1)
+    unsafe = [
+        source[:-6],
+        source.replace("<tt ", "<!DOCTYPE tt><tt ", 1),
+        source.replace('begin="00:00:02.000"', 'begin="2s"', 1),
+        source.replace("<div ", '<div begin="00:00:00.000" ', 1),
+        source.replace("<div ", '<div timeContainer="seq" ', 1),
+        source.replace(
+            "</div></body>",
+            '<div><p begin="00:00:00.000" end="00:00:02.000">'
+            '<span begin="00:00:01.000" end="00:00:02.000">nested</span>'
+            "</p></div></div></body>",
+            1,
+        ),
+        source.replace(
+            '<p begin="00:00:10.000" end="00:00:11.000">line 0</p>',
+            "<p>line 0</p>",
+            1,
+        ),
+        source.replace(
+            '<span begin="00:00:02.000" end="00:00:02.500">alpha</span>',
+            '<span begin="00:00:02.000" end="00:00:02.500">'
+            '<span begin="00:00:02.000" end="00:00:02.500">alpha</span></span>',
+            1,
+        ),
+        _synthetic_word_ttml(earliest=1_000),
+        _synthetic_word_ttml(paragraph_end=4_001),
+    ]
+    for index, item in enumerate(unsafe):
+        assert repair_ttml_paragraph_starts(item) == item, f"unsafe case {index}"
 
 
 def test_fast_primary_word_timing_does_not_request_full_provider_set(monkeypatch):
@@ -202,6 +507,125 @@ def test_raw_ttml_word_timing_is_accepted_and_used_as_plain_source():
     assert result.text == "Hello world"
     assert result.ttml == upstream
     assert result.sync_level == "word"
+    assert repair_ttml_paragraph_starts(upstream) == upstream
+
+
+def test_candidate_ttml_is_repaired_before_timing_classification(monkeypatch):
+    source = _synthetic_word_ttml()
+    cfg = UserSettings(
+        lyrics_fetch_native=True,
+        lyrics_fetch_synced=False,
+        lyrics_fetch_unsynced=False,
+    )
+    monkeypatch.setattr(lyrics_fetcher, "settings", lambda: cfg)
+    monkeypatch.setattr(
+        lyrics_fetcher,
+        "_request_json",
+        lambda _url, _params: {
+            "primary": {
+                "provider": "apple_music_liriqo",
+                "title": "Song",
+                "artist": "Artist",
+                "ttml": source,
+            },
+        },
+    )
+    result = lyrics_fetcher.fetch_result("Artist", "Song")
+
+    assert result is not None
+    assert result.sync_level == "word"
+    assert result.text == "alpha& \u200b omega\n" * 2 + "alpha& \u200b omega"
+    paragraphs = ET.fromstring(result.ttml).findall(f".//{{{_TTML_NS}}}p")
+    assert [paragraph.attrib["begin"] for paragraph in paragraphs] == [
+        "00:00:02.000",
+    ] * 3
+
+
+def test_fetched_raw_ttml_is_repaired_before_timing_classification(monkeypatch):
+    from types import SimpleNamespace
+
+    cfg = UserSettings(
+        lyrics_fetch_native=True,
+        lyrics_fetch_synced=False,
+        lyrics_fetch_unsynced=False,
+    )
+    source = _synthetic_word_ttml()
+    monkeypatch.setattr(lyrics_fetcher, "settings", lambda: cfg)
+    monkeypatch.setattr(
+        lyrics_fetcher,
+        "_request_json",
+        lambda _url, _params: {
+            "videoId": "video-id",
+            "primary": {
+                "provider": "apple_music_liriqo",
+                "title": "Song",
+                "artist": "Artist",
+            },
+        },
+    )
+    calls = []
+
+    def fake_fetch_bytes(url, **kwargs):
+        calls.append((url, kwargs))
+        return SimpleNamespace(status_code=200), source.encode("utf-8")
+
+    monkeypatch.setattr("dragontag.app.net.fetch_bytes", fake_fetch_bytes)
+    result = lyrics_fetcher.fetch_result("Artist", "Song")
+
+    assert result is not None
+    assert result.sync_level == "word"
+    assert result.text == "alpha& \u200b omega\n" * 2 + "alpha& \u200b omega"
+    assert len(calls) == 1
+    assert calls[0][1]["params"] == {"v": "video-id"}
+    paragraphs = ET.fromstring(result.ttml).findall(f".//{{{_TTML_NS}}}p")
+    assert [paragraph.attrib["begin"] for paragraph in paragraphs] == [
+        "00:00:02.000",
+    ] * 3
+
+
+def test_valid_upstream_ttml_is_unchanged_in_both_fetch_paths(monkeypatch):
+    from types import SimpleNamespace
+
+    cfg = UserSettings(
+        lyrics_fetch_native=True,
+        lyrics_fetch_synced=False,
+        lyrics_fetch_unsynced=False,
+    )
+    upstream = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">'
+        '<span begin="00:00:01.000" end="00:00:01.500">Hello</span> '
+        '<span begin="00:00:01.500" end="00:00:02.000">world</span>'
+        '</p></div></body></tt>'
+    )
+    monkeypatch.setattr(lyrics_fetcher, "settings", lambda: cfg)
+
+    for source_kind in ("candidate", "raw"):
+        candidate = {
+            "provider": "apple_music_liriqo",
+            "title": "Song",
+            "artist": "Artist",
+        }
+        response = {"videoId": "video-id", "primary": candidate}
+        if source_kind == "candidate":
+            candidate["ttml"] = upstream
+        monkeypatch.setattr(
+            lyrics_fetcher, "_request_json", lambda _url, _params: response
+        )
+        if source_kind == "raw":
+            monkeypatch.setattr(
+                "dragontag.app.net.fetch_bytes",
+                lambda _url, **_kwargs: (
+                    SimpleNamespace(status_code=200),
+                    upstream.encode("utf-8"),
+                ),
+            )
+
+        result = lyrics_fetcher.fetch_result("Artist", "Song")
+
+        assert result is not None
+        assert result.sync_level == "word"
+        assert result.ttml == upstream
 
 
 def test_native_ttml_can_downgrade_to_line_sync_when_native_tier_is_off():

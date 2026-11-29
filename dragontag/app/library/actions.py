@@ -1,8 +1,8 @@
 """Additional individual library actions.
 
-Each function operates on a single LibraryFolder and is invoked from a daemon
-thread by the route layer. Failures on individual tracks are logged but never
-abort the run.
+Most functions operate on one LibraryFolder and run in a daemon thread. A few
+explicit maintenance actions span all configured roots. Failures on individual
+files are logged without aborting the run.
 """
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -36,6 +38,9 @@ from .paths import (
 )
 
 log = logging.getLogger(__name__)
+
+# shortcut: skip sidecars over 8 MiB; raise the cap if real library files need it.
+_MAX_TTML_SIDECAR_BYTES = 8 * 1024 * 1024
 
 
 def _track_mutation_blocked(track_id: int, path: Path) -> str | None:
@@ -1631,6 +1636,359 @@ def validate_tags(folder_id: int, ctx=None) -> dict:
         ctx.log(f"Checked {len(items)} track(s): {len(problems)} problem(s) — report only")
     log.info("validate_tags(%d): %d problems", folder_id, len(problems))
     return {"checked": len(items), "problems": len(problems)}
+
+
+# ---------------------------------------------------------------------------
+# TTML paragraph-start repair
+# ---------------------------------------------------------------------------
+
+
+def _ttml_target_is_safe(path: Path, root: Path, resolved_root: Path) -> bool:
+    """Check a walk target without following symlinks inside the library."""
+    try:
+        root_abs = Path(os.path.abspath(root))
+        path_abs = Path(os.path.abspath(path))
+        relative = path_abs.relative_to(root_abs)
+        parent = root_abs
+        for part in relative.parts[:-1]:
+            parent /= part
+            mode = parent.lstat().st_mode
+            if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
+                return False
+
+        before = path_abs.lstat()
+        if (
+            stat.S_ISLNK(before.st_mode)
+            or not stat.S_ISREG(before.st_mode)
+            or before.st_nlink != 1
+        ):
+            return False
+        resolved = path_abs.resolve(strict=True)
+        if not resolved.is_relative_to(resolved_root):
+            return False
+        after = resolved.stat()
+        return (
+            stat.S_ISREG(after.st_mode)
+            and after.st_nlink == 1
+            and (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _ttml_path_is_excluded(path: Path, cfg) -> bool:
+    from .filters import is_path_excluded
+
+    return is_path_excluded(
+        path,
+        cfg.scan_filter_patterns,
+        cfg.scan_exclude_dirs,
+        cfg.scan_exclude_files,
+    )
+
+
+def _ttml_track_is_protected(paths: list[Path]) -> bool:
+    """Read protection by the current or resolved path while callers hold locks."""
+    candidates: set[str] = set()
+    for path in paths:
+        candidates.add(str(path))
+        try:
+            candidates.add(str(path.resolve(strict=True)))
+        except (OSError, RuntimeError):
+            pass
+    if not candidates:
+        return False
+    with session() as s:
+        tracks = s.exec(select(Track).where(Track.path.in_(candidates))).all()
+    return any(track.protected for track in tracks)
+
+
+def _same_stem_audio_candidates(sidecar: Path, supported_exts: set[str]) -> list[Path]:
+    stem = sidecar.stem.casefold()
+    with os.scandir(sidecar.parent) as entries:
+        return sorted(
+            Path(entry.path)
+            for entry in entries
+            if Path(entry.name).suffix.lower() in supported_exts
+            and Path(entry.name).stem.casefold() == stem
+        )
+
+
+def _read_ttml_sidecar(path: Path) -> tuple[bytes, bool] | None:
+    """Read bounded UTF-8 text, retaining an optional UTF-8 BOM."""
+    import codecs
+
+    with path.open("rb") as handle:
+        raw = handle.read(_MAX_TTML_SIDECAR_BYTES + 1)
+    if len(raw) > _MAX_TTML_SIDECAR_BYTES:
+        return None
+    bom = raw.startswith(codecs.BOM_UTF8)
+    try:
+        text = raw[len(codecs.BOM_UTF8):].decode("utf-8") if bom else raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+    from ..tagging.lyrics_format import repair_ttml_paragraph_starts
+
+    repaired = repair_ttml_paragraph_starts(text)
+    if repaired == text:
+        return raw, False
+    encoded = (codecs.BOM_UTF8 if bom else b"") + repaired.encode("utf-8")
+    if len(encoded) > _MAX_TTML_SIDECAR_BYTES + len(codecs.BOM_UTF8):
+        return None
+    return encoded, True
+
+
+def _write_ttml_sidecar(path: Path, data: bytes, ctx=None) -> None:
+    from ..tagging.writers._atomic import atomic_inplace
+
+    original_mtime_ns = path.stat().st_mtime_ns
+    try:
+        with atomic_inplace(path) as temp:
+            temp.write_bytes(data)
+            mtime_ns = max(time.time_ns(), original_mtime_ns + 1)
+            os.utime(temp, ns=(temp.stat().st_atime_ns, mtime_ns))
+    except Exception as exc:
+        # atomic_inplace can raise during the directory fsync after os.replace.
+        # Confirm the visible file before counting that operation as incomplete.
+        try:
+            with path.open("rb") as handle:
+                replaced = handle.read(len(data) + 1) == data
+        except OSError:
+            replaced = False
+        if not replaced:
+            raise
+        warning = f"Updated {path.name}; write ended with {type(exc).__name__}, readback verified"
+        log.warning("TTML repair: %s", warning)
+        if ctx:
+            ctx.log(warning)
+
+
+def _repair_ttml_sidecar(
+    path: Path, root: Path, resolved_root: Path, supported_exts: set[str], cfg, ctx=None
+) -> str:
+    initial_candidates = _same_stem_audio_candidates(path, supported_exts)
+    with filelock.paths_lock([path, *initial_candidates]):
+        if not _ttml_target_is_safe(path, root, resolved_root):
+            return "skip"
+        if _ttml_path_is_excluded(path, cfg):
+            return "skip"
+
+        current_candidates = _same_stem_audio_candidates(path, supported_exts)
+        if {str(p) for p in current_candidates} != {str(p) for p in initial_candidates}:
+            return "skip"
+        for candidate in current_candidates:
+            if (
+                not _ttml_target_is_safe(candidate, root, resolved_root)
+                or _ttml_path_is_excluded(candidate, cfg)
+            ):
+                return "skip"
+        if _ttml_track_is_protected(current_candidates):
+            return "skip"
+
+        read_result = _read_ttml_sidecar(path)
+        if read_result is None:
+            return "skip"
+        data, changed = read_result
+        if not changed:
+            return "unchanged"
+        if ctx:
+            ctx.check_cancelled()
+        _write_ttml_sidecar(path, data, ctx=ctx)
+        return "repaired"
+
+
+def _repair_ttml_audio(
+    path: Path, root: Path, resolved_root: Path, cfg, ctx=None
+) -> str:
+    from ..tagging.partial import repair_embedded_ttml
+
+    with filelock.path_lock(path):
+        if (
+            not _ttml_target_is_safe(path, root, resolved_root)
+            or _ttml_path_is_excluded(path, cfg)
+            or _ttml_track_is_protected([path])
+        ):
+            return "skip"
+        if ctx:
+            ctx.check_cancelled()
+        return "repaired" if repair_embedded_ttml(path) else "unchanged"
+
+
+def repair_ttml_all_libraries(ctx=None) -> dict:
+    """Repair fingerprinted TTML paragraph starts in every configured library."""
+    from ..config import settings
+    from ..ingest.pipeline import SUPPORTED_EXTS
+    from ..tasks import TaskCancelled
+    from .filters import is_path_excluded
+
+    # Snapshot DB roots, then release SQLite before any directory walk.
+    with session() as s:
+        roots = [Path(folder.path) for folder in s.exec(select(LibraryFolder)).all()]
+
+    cfg = settings()
+    stats = {
+        "scanned": 0,
+        "repaired_audio": 0,
+        "repaired_sidecars": 0,
+        "unchanged": 0,
+        "skips": 0,
+        "failures": 0,
+    }
+    if ctx:
+        ctx.progress(0)
+
+    def report_failure(message: str) -> None:
+        stats["failures"] += 1
+        log.warning("TTML repair: %s", message)
+        if ctx:
+            ctx.log(message)
+
+    accessible = 0
+    walked_roots: set[str] = set()
+    seen_paths: set[str] = set()
+    for root in roots:
+        if ctx:
+            ctx.check_cancelled()
+        root = Path(os.path.abspath(root))
+        try:
+            root_stat = root.lstat()
+            if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
+                raise OSError("not a real directory")
+            with os.scandir(root):
+                pass
+            resolved_root = root.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            report_failure(f"Inaccessible library root {root} ({type(exc).__name__})")
+            continue
+
+        accessible += 1
+        root_key = str(resolved_root)
+        if root_key in walked_roots:
+            continue
+        walked_roots.add(root_key)
+
+        qroot = _quarantine_root(root)
+        try:
+            qroot_resolved = qroot.resolve()
+        except (OSError, RuntimeError) as exc:
+            report_failure(f"Could not resolve quarantine root for {root} ({type(exc).__name__})")
+            continue
+        if resolved_root.is_relative_to(qroot_resolved):
+            if ctx:
+                ctx.log(f"Skipped library root inside quarantine: {root}")
+            continue
+        qroot_walk = (
+            root / qroot_resolved.relative_to(resolved_root)
+            if qroot_resolved.is_relative_to(resolved_root)
+            else qroot_resolved
+        )
+        try:
+            root_excluded = is_path_excluded(root, [], cfg.scan_exclude_dirs)
+        except (OSError, RuntimeError) as exc:
+            report_failure(f"Could not inspect library root {root} ({type(exc).__name__})")
+            continue
+        if root_excluded:
+            if ctx:
+                ctx.log(f"Skipped excluded library root: {root}")
+            continue
+
+        def walk_error(exc: OSError) -> None:
+            failed_path = Path(exc.filename) if exc.filename else root
+            report_failure(
+                f"Traversal failed at {failed_path} ({type(exc).__name__})"
+            )
+
+        try:
+            for dirpath, dirnames, filenames in os.walk(
+                root, followlinks=False, onerror=walk_error
+            ):
+                if ctx:
+                    ctx.check_cancelled()
+                    ctx.progress(stats["scanned"], item=Path(dirpath).name)
+                directory = Path(dirpath)
+                keep_dirs: list[str] = []
+                for name in sorted(dirnames):
+                    child = directory / name
+                    try:
+                        mode = child.lstat().st_mode
+                        if (
+                            not stat.S_ISLNK(mode)
+                            and stat.S_ISDIR(mode)
+                            and not is_path_excluded(
+                                child, [], cfg.scan_exclude_dirs
+                            )
+                        ):
+                            keep_dirs.append(name)
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, RuntimeError) as exc:
+                        report_failure(
+                            f"Could not inspect directory {child} ({type(exc).__name__})"
+                        )
+                dirnames[:] = keep_dirs
+                _skip_trash(directory, dirnames, qroot_walk)
+
+                for name in sorted(filenames):
+                    if ctx:
+                        ctx.check_cancelled()
+                    path = directory / name
+                    ext = path.suffix.lower()
+                    if ext not in SUPPORTED_EXTS and ext != ".ttml":
+                        continue
+                    lexical_path = str(Path(os.path.abspath(path)))
+                    if lexical_path in seen_paths:
+                        continue
+                    seen_paths.add(lexical_path)
+                    stats["scanned"] += 1
+                    if ctx:
+                        ctx.progress(stats["scanned"], item=path.name)
+                    try:
+                        if _ttml_path_is_excluded(path, cfg):
+                            stats["skips"] += 1
+                            continue
+                        if ext in SUPPORTED_EXTS:
+                            result = _repair_ttml_audio(
+                                path, root, resolved_root, cfg, ctx=ctx
+                            )
+                        else:
+                            result = _repair_ttml_sidecar(
+                                path, root, resolved_root, SUPPORTED_EXTS, cfg, ctx=ctx
+                            )
+                        if result == "repaired":
+                            stats[
+                                "repaired_audio" if ext in SUPPORTED_EXTS
+                                else "repaired_sidecars"
+                            ] += 1
+                        elif result == "unchanged":
+                            stats["unchanged"] += 1
+                        else:
+                            stats["skips"] += 1
+                    except TaskCancelled:
+                        raise
+                    except Exception as exc:
+                        report_failure(
+                            f"Could not repair {path.name} ({type(exc).__name__})"
+                        )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            report_failure(f"Traversal failed at {root} ({type(exc).__name__})")
+
+    if not accessible:
+        raise OSError("No configured library root is accessible")
+
+    summary = (
+        f"TTML repair finished — scanned {stats['scanned']}, "
+        f"repaired {stats['repaired_audio']} audio file(s) and "
+        f"{stats['repaired_sidecars']} sidecar(s), "
+        f"{stats['unchanged']} unchanged, {stats['skips']} skipped, "
+        f"{stats['failures']} failure(s)"
+    )
+    log.info("%s", summary)
+    if ctx:
+        ctx.log(summary)
+    return stats
 
 
 # ---------------------------------------------------------------------------

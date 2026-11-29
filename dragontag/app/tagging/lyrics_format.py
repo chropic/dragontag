@@ -11,9 +11,15 @@ import re
 import xml.etree.ElementTree as ET
 from html import escape
 from typing import Any
+from xml.parsers import expat
 
 _TTML_NS = "http://www.w3.org/ns/ttml"
 _TTM_NS = "http://www.w3.org/ns/ttml#metadata"
+_TTML_CLOCK_RE = re.compile(
+    r"^([0-9]{2,}):([0-5][0-9]):([0-5][0-9])\.([0-9]{3})$"
+)
+# shortcut: leave TTML over 8 MiB unchanged; raise the cap if legitimate library files need it.
+_TTML_REPAIR_MAX_BYTES = 8 * 1024 * 1024
 _TIME_RE = re.compile(
     r"^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.(\d+))?$|^(\d+(?:\.\d+)?)(ms|s)$"
 )
@@ -36,6 +42,262 @@ def _ttml_time(milliseconds: int) -> str:
     minutes, rem = divmod(rem, 60_000)
     seconds, millis = divmod(rem, 1_000)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def _ttml_clock_ms(value: str | None) -> int | None:
+    if not isinstance(value, str):
+        return None
+    match = _TTML_CLOCK_RE.fullmatch(value)
+    if not match:
+        return None
+    hours, minutes, seconds, millis = (int(part) for part in match.groups())
+    return ((hours * 60 + minutes) * 60 + seconds) * 1_000 + millis
+
+
+class _TtmlRepairRejected(Exception):
+    pass
+
+
+def _attribute_value_span(
+    source: str, tag_start: int, wanted: str
+) -> tuple[int, int] | None:
+    """Locate one attribute value in a parser-validated start tag."""
+    if tag_start < 0 or tag_start >= len(source) or source[tag_start] != "<":
+        return None
+    index = tag_start + 1
+    while index < len(source) and source[index] not in " \t\r\n/>":
+        index += 1
+    while index < len(source):
+        while index < len(source) and source[index] in " \t\r\n":
+            index += 1
+        if index >= len(source) or source[index] in "/>":
+            return None
+        name_start = index
+        while index < len(source) and source[index] not in " \t\r\n=/>":
+            index += 1
+        name = source[name_start:index]
+        while index < len(source) and source[index] in " \t\r\n":
+            index += 1
+        if index >= len(source) or source[index] != "=":
+            return None
+        index += 1
+        while index < len(source) and source[index] in " \t\r\n":
+            index += 1
+        if index >= len(source) or source[index] not in "\"'":
+            return None
+        quote = source[index]
+        value_start = index + 1
+        value_end = source.find(quote, value_start)
+        if value_end < 0:
+            return None
+        if name == wanted:
+            return value_start, value_end
+        index = value_end + 1
+    return None
+
+
+def repair_ttml_paragraph_starts(ttml: str) -> str:
+    """Repair only the strongly fingerprinted word-timing paragraph offset bug."""
+    if not isinstance(ttml, str):
+        return ttml
+    try:
+        if len(ttml.encode("utf-8")) > _TTML_REPAIR_MAX_BYTES:
+            return ttml
+    except UnicodeEncodeError:
+        return ttml
+    source_scan_char = 0
+    source_scan_byte = 0
+
+    def source_char_index(parser_byte_index: int) -> int:
+        nonlocal source_scan_char, source_scan_byte
+        if parser_byte_index < source_scan_byte:
+            raise _TtmlRepairRejected
+        while source_scan_byte < parser_byte_index:
+            if source_scan_char >= len(ttml):
+                raise _TtmlRepairRejected
+            source_scan_byte += len(ttml[source_scan_char].encode("utf-8"))
+            source_scan_char += 1
+        if source_scan_byte != parser_byte_index:
+            raise _TtmlRepairRejected
+        return source_scan_char
+
+    stack: list[dict[str, Any]] = []
+    paragraphs: list[dict[str, Any]] = []
+    body_count = 0
+    ttml_paragraph_count = 0
+    node_count = 0
+    root_name: tuple[str, str] | None = None
+    parser = expat.ParserCreate(namespace_separator="}")
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+
+    def reject_doctype(*_args) -> None:
+        raise _TtmlRepairRejected
+
+    def start_element(name: str, attrs: dict[str, str]) -> None:
+        nonlocal body_count, node_count, root_name, ttml_paragraph_count
+        node_count += 1
+        if node_count > 100_000 or len(stack) >= 128:
+            raise _TtmlRepairRejected
+        namespace, local_name = name.rsplit("}", 1) if "}" in name else ("", name)
+        if not stack:
+            root_name = (namespace, local_name)
+        if local_name == "seq" or attrs.get("timeContainer") not in (None, "par"):
+            raise _TtmlRepairRejected
+        if "dur" in attrs:
+            raise _TtmlRepairRejected
+        for key in ("begin", "end"):
+            if key in attrs and _ttml_clock_ms(attrs[key]) is None:
+                raise _TtmlRepairRejected
+        if local_name in {"tt", "body", "div"} and (
+            "begin" in attrs or "end" in attrs
+        ):
+            raise _TtmlRepairRejected
+        if local_name == "body" and namespace == _TTML_NS:
+            body_count += 1
+            if body_count > 1:
+                raise _TtmlRepairRejected
+        if local_name == "p" and namespace == _TTML_NS:
+            ttml_paragraph_count += 1
+
+        parent = stack[-1] if stack else None
+        active_paragraph = parent["active_paragraph"] if parent else None
+        if active_paragraph is not None:
+            direct_child = parent.get("paragraph") is active_paragraph
+            if direct_child and local_name == "span" and namespace == _TTML_NS:
+                has_timing = "begin" in attrs or "end" in attrs
+                span = {
+                    "timed": has_timing,
+                    "offset": active_paragraph["char_count"],
+                    "start": _ttml_clock_ms(attrs.get("begin")),
+                    "end": _ttml_clock_ms(attrs.get("end")),
+                }
+                active_paragraph["spans"].append(span)
+                if has_timing:
+                    active_paragraph["has_timed_span"] = True
+                    if span["start"] is None or span["end"] is None:
+                        active_paragraph["invalid_span"] = True
+            else:
+                active_paragraph["nonflat"] = True
+                if local_name == "span" and ("begin" in attrs or "end" in attrs):
+                    active_paragraph["has_timed_span"] = True
+                    active_paragraph["nested_timed_span"] = True
+
+        is_target_paragraph = (
+            local_name == "p"
+            and namespace == _TTML_NS
+            and len(stack) == 3
+            and stack[0]["name"] == (_TTML_NS, "tt")
+            and stack[1]["name"] == (_TTML_NS, "body")
+            and stack[2]["name"] == (_TTML_NS, "div")
+        )
+        paragraph = None
+        if is_target_paragraph:
+            if "begin" not in attrs or "end" not in attrs:
+                raise _TtmlRepairRejected
+            paragraph = {
+                "attrs": attrs,
+                "char_count": 0,
+                "spans": [],
+                "has_timed_span": False,
+                "invalid_span": False,
+                "nested_timed_span": False,
+                "nonflat": False,
+                "source_start": source_char_index(parser.CurrentByteIndex),
+            }
+            paragraphs.append(paragraph)
+        frame = {
+            "name": (namespace, local_name),
+            "attrs": attrs,
+            "paragraph": paragraph,
+            "active_paragraph": paragraph or active_paragraph,
+        }
+        stack.append(frame)
+
+    def end_element(_name: str) -> None:
+        if not stack:
+            raise _TtmlRepairRejected
+        stack.pop()
+
+    def character_data(data: str) -> None:
+        if stack and stack[-1]["active_paragraph"] is not None:
+            stack[-1]["active_paragraph"]["char_count"] += len(data)
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.CharacterDataHandler = character_data
+    parser.StartDoctypeDeclHandler = reject_doctype
+
+    try:
+        parser.Parse(ttml, True)
+    except (_TtmlRepairRejected, expat.ExpatError, ValueError, TypeError):
+        return ttml
+
+    if (
+        root_name != (_TTML_NS, "tt")
+        or body_count != 1
+        or ttml_paragraph_count != len(paragraphs)
+    ):
+        return ttml
+
+    word_paragraphs = []
+    broad_matches = []
+    strong_matches = []
+    for paragraph in paragraphs:
+        if not paragraph["has_timed_span"]:
+            if paragraph["spans"] or paragraph["nonflat"]:
+                return ttml
+            continue
+        spans = paragraph["spans"]
+        if (
+            paragraph["nonflat"]
+            or paragraph["nested_timed_span"]
+            or paragraph["invalid_span"]
+            or not spans
+            or any(not span["timed"] for span in spans)
+            or any(span["end"] <= span["start"] for span in spans)
+        ):
+            return ttml
+        word_paragraphs.append(paragraph)
+        start = _ttml_clock_ms(paragraph["attrs"].get("begin"))
+        end = _ttml_clock_ms(paragraph["attrs"].get("end"))
+        if start is None or end is None:
+            continue
+        earliest = min(span["start"] for span in spans)
+        latest_end = max(span["end"] for span in spans)
+        if (
+            start <= 100
+            and start == spans[-1]["offset"]
+            and end == latest_end
+        ):
+            begin_span = _attribute_value_span(
+                ttml, paragraph["source_start"], "begin"
+            )
+            if begin_span is None or ttml[slice(*begin_span)] != paragraph["attrs"]["begin"]:
+                continue
+            paragraph["begin_span"] = begin_span
+            paragraph["repair_start"] = earliest
+            broad_matches.append(paragraph)
+            if earliest - start >= 1_000:
+                strong_matches.append(paragraph)
+
+    if len(strong_matches) < 3 or len(strong_matches) * 2 <= len(word_paragraphs):
+        return ttml
+
+    replacements = []
+    for paragraph in broad_matches:
+        begin = paragraph["repair_start"]
+        end = _ttml_clock_ms(paragraph["attrs"].get("end"))
+        if begin < end:
+            replacements.append((paragraph["begin_span"], _ttml_time(begin)))
+    if not replacements:
+        return ttml
+    parts = []
+    cursor = 0
+    for (start, end), value in replacements:
+        parts.extend((ttml[cursor:start], value))
+        cursor = end
+    parts.append(ttml[cursor:])
+    return "".join(parts)
 
 
 def ttml_timing_level(ttml: str | None) -> str | None:
@@ -65,11 +327,11 @@ def timed_lines_to_ttml(lines: list[dict[str, Any]], *, word_timing: bool) -> st
         if not isinstance(line, dict):
             continue
         text = line.get("text")
-        start = _valid_ms(line.get("start"))
+        line_start = _valid_ms(line.get("start"))
         end = _valid_ms(line.get("end"))
-        if not isinstance(text, str) or not text.strip() or start is None or end is None:
+        if not isinstance(text, str) or not text.strip() or line_start is None or end is None:
             continue
-        if end <= start:
+        if end <= line_start:
             continue
         content = escape(text.strip())
         words = line.get("words")
@@ -104,13 +366,13 @@ def timed_lines_to_ttml(lines: list[dict[str, Any]], *, word_timing: bool) -> st
                 content_parts = []
                 aligned = True
                 for word_text, span in spans:
-                    start = source.find(word_text, cursor)
-                    if start < 0:
+                    match_index = source.find(word_text, cursor)
+                    if match_index < 0:
                         aligned = False
                         break
-                    content_parts.append(escape(source[cursor:start]))
+                    content_parts.append(escape(source[cursor:match_index]))
                     content_parts.append(span)
-                    cursor = start + len(word_text)
+                    cursor = match_index + len(word_text)
                 if aligned:
                     content_parts.append(escape(source[cursor:]))
                 else:
@@ -118,7 +380,7 @@ def timed_lines_to_ttml(lines: list[dict[str, Any]], *, word_timing: bool) -> st
                 if aligned:
                     content = "".join(content_parts)
         rendered.append(
-            f'<p begin="{_ttml_time(start)}" end="{_ttml_time(end)}">{content}</p>'
+            f'<p begin="{_ttml_time(line_start)}" end="{_ttml_time(end)}">{content}</p>'
         )
     if not rendered:
         return None

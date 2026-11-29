@@ -15,6 +15,7 @@ from typing import Any
 
 from ..config import settings
 from .lyrics_format import (
+    repair_ttml_paragraph_starts,
     timed_lines_to_ttml,
     ttml_timing_level,
     ttml_to_line_ttml,
@@ -238,6 +239,8 @@ def _candidate_result(
     raw_ttml = candidate.get("ttml")
     if not isinstance(raw_ttml, str) or "<tt" not in raw_ttml[:500].lower():
         raw_ttml = None
+    if raw_ttml:
+        raw_ttml = repair_ttml_paragraph_starts(raw_ttml)
     raw_level = ttml_timing_level(raw_ttml) if raw_ttml else None
 
     # The optional endpoint returns upstream Apple Music TTML. Prefer it when
@@ -333,7 +336,7 @@ def _fetch_raw_ttml(video_id: Any) -> str | None:
         if response.status_code == 200:
             text = body.decode("utf-8", errors="replace").strip()
             if text.startswith("<?xml") or "<tt" in text[:500]:
-                return text
+                return repair_ttml_paragraph_starts(text)
     except Exception as exc:
         log.debug("LiriQo raw TTML lookup failed: %s", exc)
     return None

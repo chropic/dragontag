@@ -3239,6 +3239,23 @@ def library_fetch_lyrics(
     return _toast_response("/library", "Lyrics fetch started — track it on the Jobs page.")
 
 
+@app.post("/library/repair-ttml")
+def library_repair_ttml(request: Request, _: None = Depends(require_auth)):
+    """Queue one all-library repair of embedded and sidecar TTML timing."""
+    from .library.actions import repair_ttml_all_libraries
+
+    job_id = tasks.run_task(
+        "repair_ttml",
+        "Repair TTML lyrics (all libraries)",
+        lambda ctx: repair_ttml_all_libraries(ctx=ctx),
+    )
+    return _toast_response(
+        "/queue",
+        "TTML repair queued for all libraries — track progress on the Queue page.",
+        job_id=job_id,
+    )
+
+
 @app.post("/library/actions")
 async def library_actions_run(
     request: Request,

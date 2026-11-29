@@ -10,6 +10,8 @@ corrupt the original audio file.
 """
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 from ..identify.artist_split import split_multi_artist
@@ -25,6 +27,163 @@ def advisory_to_rtng(advisory: int) -> int:
     scale, where 2 means clean and 0 means "no advisory" — writing our raw 0
     would make iTunes/Apple Music drop the Clean badge entirely."""
     return 1 if advisory else 2
+
+
+def _ttml_replacement(value: str, repair) -> str | None:
+    repaired = repair(value)
+    return repaired if repaired != value else None
+
+
+def _repair_text_values(values, repair) -> tuple[list, int]:
+    updated = list(values)
+    changed = 0
+    for index, value in enumerate(values):
+        if isinstance(value, str):
+            replacement = _ttml_replacement(value, repair)
+            if replacement is not None:
+                updated[index] = replacement
+                changed += 1
+    return updated, changed
+
+
+def _repair_flac_ttml(path: Path, repair, apply: bool) -> int:
+    from mutagen.flac import FLAC
+
+    audio = FLAC(str(path))
+    changed = 0
+    for key in ("LYRICS_TTML", "LYRICS", "UNSYNCEDLYRICS"):
+        values = audio.get(key)
+        if not values:
+            continue
+        updated, count = _repair_text_values(values, repair)
+        if count:
+            changed += count
+            if apply:
+                audio[key] = updated
+    if apply and changed:
+        audio.save()
+    return changed
+
+
+def _repair_id3_ttml(path: Path, suffix: str, repair, apply: bool) -> int:
+    import mutagen.id3 as id3
+    from mutagen.mp3 import MP3
+    from mutagen.wave import WAVE
+
+    try:
+        # Mutagen's version translation can drop unrelated legacy frames.
+        audio = (MP3 if suffix == ".mp3" else WAVE)(str(path), translate=False)
+    except id3.ID3UnsupportedVersionError:
+        return 0
+    tags = audio.tags
+    if tags is None:
+        return 0
+    version = tags.version[1]
+    if tags.version[0] != 2 or version not in (3, 4):
+        return 0
+
+    changed = 0
+    for frame in tags.getall("TXXX"):
+        if frame.desc.casefold() != "lyrics_ttml":
+            continue
+        updated, count = _repair_text_values(frame.text, repair)
+        if count:
+            changed += count
+            if apply:
+                frame.text = updated
+    for frame in tags.getall("USLT"):
+        replacement = _ttml_replacement(frame.text, repair)
+        if replacement is not None:
+            changed += 1
+            if apply:
+                frame.text = replacement
+    if apply and changed:
+        audio.save(str(path), v2_version=version, v23_sep=None)
+    return changed
+
+
+def _repair_mp4_ttml(path: Path, repair, apply: bool) -> int:
+    from mutagen.mp4 import MP4
+
+    audio = MP4(str(path))
+    if audio.tags is None:
+        return 0
+    changed = 0
+    for key in ("----:com.apple.iTunes:LYRICS_TTML", "\xa9lyr"):
+        values = audio.tags.get(key)
+        if not values:
+            continue
+        updated = list(values)
+        count = 0
+        for index, value in enumerate(values):
+            was_bytes = isinstance(value, bytes)
+            try:
+                text = value.decode("utf-8") if was_bytes else value
+            except UnicodeDecodeError:
+                continue
+            if not isinstance(text, str):
+                continue
+            replacement = _ttml_replacement(text, repair)
+            if replacement is None:
+                continue
+            if was_bytes:
+                encoded = replacement.encode("utf-8")
+                if hasattr(value, "dataformat"):
+                    updated[index] = type(value)(
+                        encoded, dataformat=value.dataformat
+                    )
+                else:
+                    updated[index] = encoded
+            else:
+                updated[index] = replacement
+            count += 1
+        if count:
+            changed += count
+            if apply:
+                audio.tags[key] = updated
+    if apply and changed:
+        audio.save()
+    return changed
+
+
+def repair_embedded_ttml(path: Path) -> int:
+    """Repair paragraph starts in TTML payloads stored in audio tags.
+
+    The caller holds the path lock. A read-only pass avoids staging no-op files;
+    a post-error read distinguishes a failed pre-replace write from a completed
+    replace whose directory fsync failed.
+    """
+    suffix = _suffix(path)
+    if suffix not in (".flac", ".mp3", ".wav", ".m4a", ".mp4"):
+        return 0
+    from .lyrics_format import repair_ttml_paragraph_starts
+
+    def update(target: Path, apply: bool) -> int:
+        if suffix == ".flac":
+            return _repair_flac_ttml(target, repair_ttml_paragraph_starts, apply)
+        if suffix in (".mp3", ".wav"):
+            return _repair_id3_ttml(
+                target, suffix, repair_ttml_paragraph_starts, apply
+            )
+        return _repair_mp4_ttml(target, repair_ttml_paragraph_starts, apply)
+
+    expected = update(path, False)
+    if not expected:
+        return 0
+
+    original_mtime_ns = path.stat().st_mtime_ns
+    try:
+        with atomic_inplace(path) as tmp:
+            changed = update(tmp, True)
+            if changed != expected:
+                raise RuntimeError("embedded TTML changed while repairing")
+            mtime_ns = max(time.time_ns(), original_mtime_ns + 1)
+            os.utime(tmp, ns=(tmp.stat().st_atime_ns, mtime_ns))
+    except Exception:
+        if update(path, False) == 0:
+            return expected
+        raise
+    return expected
 
 
 def write_lyrics(

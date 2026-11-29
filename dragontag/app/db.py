@@ -103,6 +103,7 @@ def _migrate(engine):
         "ALTER TABLE job ADD COLUMN group_key VARCHAR",
         "ALTER TABLE job ADD COLUMN manual_selection INTEGER DEFAULT 0",
         "ALTER TABLE scheduledtask ADD COLUMN last_skipped_at DATETIME",
+        "CREATE INDEX IF NOT EXISTS ix_job_track_id ON job (track_id)",
     ):
         try:
             with engine.begin() as conn:

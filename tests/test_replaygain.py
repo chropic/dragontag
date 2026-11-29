@@ -1,0 +1,57 @@
+from types import SimpleNamespace
+
+import pytest
+from sqlmodel import select
+
+from dragontag.app import db
+from dragontag.app.library import actions
+from dragontag.app.models import LibraryFolder, Track
+
+
+@pytest.fixture()
+def folder(tmp_path):
+    album = tmp_path / "Artist" / "Album"
+    album.mkdir(parents=True)
+    paths = [album / "01.wav", album / "Disc 2" / "02.wav"]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"audio")
+    with db.session() as s:
+        row = LibraryFolder(path=str(tmp_path), label="test")
+        s.add(row)
+        s.commit()
+        s.refresh(row)
+        folder_id = row.id
+        s.add_all([
+            Track(path=str(paths[0]), library_folder_id=folder_id),
+            Track(path=str(paths[1]), library_folder_id=folder_id, protected=True),
+        ])
+        s.commit()
+    yield folder_id
+    with db.session() as s:
+        for track in s.exec(
+            select(Track).where(Track.library_folder_id == folder_id)
+        ).all():
+            s.delete(track)
+        row = s.get(LibraryFolder, folder_id)
+        if row:
+            s.delete(row)
+        s.commit()
+
+
+def test_replaygain_skips_album_with_any_protected_track(folder, monkeypatch):
+    called = []
+    monkeypatch.setattr(actions, "_find_replaygain_tool", lambda: "/usr/bin/rsgain")
+    monkeypatch.setattr(
+        actions,
+        "subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: called.append(args)),
+    )
+
+    assert actions.recompute_replaygain(folder) == {
+        "ok": True,
+        "albums": 2,
+        "failed": 0,
+        "skipped_protected": 2,
+    }
+    assert called == []

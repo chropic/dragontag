@@ -167,7 +167,7 @@
         {% if active_page == page_key %}
           <a href="{{ href }}" class="text-white font-bold border-b-2 border-[#c7f0c7] pb-[3px]">{{ label }}</a>
         {% else %}
-          <a href="{{ href }}" class="text-[#5a5a5a] hover:text-white">{{ label }}</a>
+          <a href="{{ href }}" class="text-[#8a8a8a] hover:text-white">{{ label }}</a>
         {% endif %}
       {% endfor %}
     </div>
@@ -175,7 +175,7 @@
     <div class="ml-auto flex shrink-0 items-center gap-4 text-[11px] text-[#5a5a5a]">
       <span class="text-[#7fbf7f]">&#9679; online</span>
       <form action="/logout" method="post">
-        <button class="text-[#5a5a5a] hover:text-white">log&nbsp;out</button>
+        <button class="text-[#8a8a8a] hover:text-white">log&nbsp;out</button>
       </form>
     </div>
   </nav>

@@ -48,6 +48,8 @@ def stub_apply(monkeypatch):
 
     monkeypatch.setattr(mbq, "assemble_tags", fake_assemble_tags)
     monkeypatch.setattr(pipeline_mod, "_commit_tag_path", fake_commit)
+    from dragontag.app.tagging import coverart
+    monkeypatch.setattr(coverart, "fetch_for_release", lambda _release_id: None)
     return applied
 
 

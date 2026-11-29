@@ -40,7 +40,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     cfg = config.get_section(config.config_ini_section, {})
-    if not cfg.get("sqlalchemy.url"):
+    if not cfg.get("sqlalchemy.url") or cfg["sqlalchemy.url"].startswith("driver://"):
         cfg["sqlalchemy.url"] = _db_url()
     connectable = engine_from_config(
         cfg,

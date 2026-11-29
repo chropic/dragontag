@@ -1,10 +1,9 @@
 """Per-file pipeline: identify → tag → move.
 
 State for each in-flight file lives in a ``Job`` row (see ``models.py``).
-The pipeline runs in a single background worker thread fed by an in-memory
-``queue.Queue``; this is plenty for a single-user app and avoids dragging
-in Celery/RQ. Jobs that survive a restart are picked up by
-:func:`resubmit_pending` on startup.
+The pipeline runs in one background worker thread that reads durable queued
+jobs from SQLite. Submission is only a wake-up hint, so a full in-memory queue
+cannot stall uploads or strand work.
 
 Two key control-flow branches:
 
@@ -17,7 +16,6 @@ Two key control-flow branches:
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 import traceback
 from pathlib import Path
@@ -1007,18 +1005,26 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
 
         # ----- side-effect: write cover.jpg next to the file -----
         cover_jpg = dest.parent / "cover.jpg"
-        cover_existed = cover_jpg.exists()
+        cover_jpg_created = False
         if not is_track_protected(s, src):
-            if cover:
-                write_cover_jpg(
-                    dest.parent,
-                    cover.data,
-                    min_overwrite_pixels=settings().cover_min_overwrite_pixels,
-                    new_width=cover.width,
-                )
-            elif tags.cover_bytes:
-                # User-supplied art (picker or custom upload): always write sidecar.
-                write_cover_jpg(dest.parent, tags.cover_bytes, min_overwrite_pixels=0, new_width=0)
+            with filelock.path_lock(cover_jpg):
+                cover_existed = cover_jpg.exists()
+                if cover:
+                    write_cover_jpg(
+                        dest.parent,
+                        cover.data,
+                        min_overwrite_pixels=settings().cover_min_overwrite_pixels,
+                        new_width=cover.width,
+                    )
+                elif tags.cover_bytes:
+                    # User-supplied art (picker or custom upload): always write sidecar.
+                    write_cover_jpg(
+                        dest.parent,
+                        tags.cover_bytes,
+                        min_overwrite_pixels=0,
+                        new_width=0,
+                    )
+                cover_jpg_created = not cover_existed and cover_jpg.exists()
         track = _upsert_track(s, dest, tags, lib_root, original_path=original_path)
         job.track_id = track.id
         _set(job, destination_path=str(dest))
@@ -1038,7 +1044,7 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
             original_snapshot=original_snapshot,
             dest=dest,
             new_tags=job.chosen_tags_json,
-            cover_jpg_created=(not cover_existed and cover_jpg.exists()),
+            cover_jpg_created=cover_jpg_created,
         )
         _set(job, status=JobStatus.done)
         s.add(job)
@@ -1222,63 +1228,85 @@ def _preserve_embedded_lyrics(
 # Background worker
 # ---------------------------------------------------------------------------
 
-_QUEUE_CAPACITY = 128
-_q: "queue.Queue[int]" = queue.Queue(maxsize=_QUEUE_CAPACITY)
-_worker_started = False
 _worker_thread: threading.Thread | None = None
+_worker_lock = threading.Lock()
 _worker_stop = threading.Event()
+_worker_wake = threading.Event()
 
 
-def _worker_loop() -> None:
-    """Pull job IDs off the queue and process them serially.
+def _next_queued_job_id() -> int | None:
+    with session() as s:
+        return s.exec(
+            select(Job.id)
+            .where(Job.kind == "ingest", Job.status == JobStatus.queued)
+            .order_by(Job.id)
+            .limit(1)
+        ).first()
+
+
+def _worker_loop(stop: threading.Event, wake: threading.Event) -> None:
+    """Poll durable ingest rows and process them serially.
 
     Single-threaded by design: MB rate-limits to 1 req/sec, so parallelism
     wouldn't help, and serialization keeps the SQLite write traffic simple.
     """
-    while not _worker_stop.is_set():
+    while not stop.is_set():
+        wake.clear()
         try:
-            job_id = _q.get(timeout=0.25)
-        except queue.Empty:
+            job_id = _next_queued_job_id()
+        except Exception:
+            log.exception("worker could not read queued jobs")
+            wake.wait(0.25)
+            continue
+        if job_id is None:
+            wake.wait(5)
             continue
         try:
             process(job_id)
         except Exception:
             log.exception("worker error")
-        finally:
-            _q.task_done()
 
 
 def start_worker() -> None:
     """Idempotently start the worker thread. Called from FastAPI's startup hook."""
-    global _worker_started, _worker_thread
-    if _worker_started:
-        return
-    _worker_stop.clear()
-    _worker_thread = threading.Thread(target=_worker_loop, name="dragontag-pipeline", daemon=True)
-    _worker_thread.start()
-    _worker_started = True
-
-
-def submit(job_id: int, *, ctx=None) -> None:
-    """Enqueue a job with bounded memory and cancellable backpressure."""
-    start_worker()
-    while True:
-        try:
-            _q.put(job_id, timeout=0.25)
+    global _worker_thread, _worker_stop, _worker_wake
+    with _worker_lock:
+        if _worker_thread is not None and _worker_thread.is_alive():
             return
-        except queue.Full:
-            if ctx is not None:
-                ctx.check_cancelled()
+        _worker_stop = threading.Event()
+        _worker_wake = threading.Event()
+        _worker_thread = threading.Thread(
+            target=_worker_loop,
+            args=(_worker_stop, _worker_wake),
+            name="dragontag-pipeline",
+            daemon=True,
+        )
+        _worker_thread.start()
+
+
+def submit(_job_id: int) -> None:
+    """Wake the durable DB feeder after a job row has been committed."""
+    start_worker()
+    _worker_wake.set()
 
 
 def stop_worker() -> None:
     """Stop after the active item; queued database rows survive for recovery."""
-    global _worker_started, _worker_thread
-    _worker_stop.set()
-    if _worker_thread is not None:
-        _worker_thread.join(timeout=10)
-    _worker_thread = None
-    _worker_started = False
+    global _worker_thread
+    with _worker_lock:
+        thread = _worker_thread
+        stop, wake = _worker_stop, _worker_wake
+        if thread is None:
+            return
+        stop.set()
+        wake.set()
+    thread.join(timeout=10)
+    if thread.is_alive():
+        log.error("pipeline worker did not stop before shutdown")
+        return
+    with _worker_lock:
+        if _worker_thread is thread:
+            _worker_thread = None
 
 
 def resubmit_pending() -> None:
@@ -1287,7 +1315,7 @@ def resubmit_pending() -> None:
     Anything in queued/identifying/tagging/moving is safe to restart from
     scratch because the pipeline is idempotent until the move step (the
     final move is the only destructive operation, and ``needs_review`` /
-    ``done`` jobs are skipped).
+    ``done`` jobs are skipped). The DB feeder starts only after this pass.
     """
     from ..models import ACTIVE_JOB_STATUSES
     with session() as s:
@@ -1296,7 +1324,6 @@ def resubmit_pending() -> None:
         ).all()
         # Non-ingest tasks (scans, organizes, …) don't carry enough state to
         # resume — mark them failed instead of feeding them to the pipeline.
-        resubmit_ids: list[int] = []
         for j in rows:
             if j.manual_selection:
                 if j.status in (JobStatus.tagging, JobStatus.moving):
@@ -1310,8 +1337,7 @@ def resubmit_pending() -> None:
                 j.status = JobStatus.error
                 j.error = "interrupted by restart"
                 s.add(j)
-            else:
-                resubmit_ids.append(j.id)
+            elif j.status != JobStatus.queued:
+                j.status = JobStatus.queued
+                s.add(j)
         s.commit()
-    for jid in resubmit_ids:
-        submit(jid)

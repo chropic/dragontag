@@ -1,4 +1,4 @@
-"""Explicit manual re-tag traversal with bounded discovery and queueing."""
+"""Explicit manual re-tag traversal with bounded discovery and durable jobs."""
 from __future__ import annotations
 
 import logging
@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 
 
 def enqueue_folder(source_path: Path, *, dry_run: bool | None = None, ctx=None) -> int:
-    """Stream a user-selected tree into the bounded ingest queue.
+    """Stream a user-selected tree into durable ingest jobs.
 
     Each directory is persisted before its jobs are submitted, so album
     election sees every sibling without building a global file list. Protected
@@ -60,7 +60,7 @@ def enqueue_folder(source_path: Path, *, dry_run: bool | None = None, ctx=None) 
         for job_id in ids:
             if ctx:
                 ctx.check_cancelled()
-            submit(job_id, ctx=ctx)
+            submit(job_id)
             count += 1
             if ctx:
                 ctx.progress(count, item=Path(root).name)

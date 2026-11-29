@@ -104,7 +104,7 @@ def _run_conflicting_ingest(tmp_path, monkeypatch):
             album="Al", album_artist_display="A", track=1,
         ),
     )
-    monkeypatch.setattr(lyrics_fetcher, "fetch", lambda **kw: None)
+    monkeypatch.setattr(lyrics_fetcher, "fetch_result", lambda **kw: None)
 
     # Occupy the canonical destination so the move conflicts.
     dest = env().library_path / "A" / "Al" / "01. T.wav"
@@ -207,6 +207,19 @@ def test_retag_selected_requeues_needs_review_track(client, tmp_path, monkeypatc
     from dragontag.app import main as main_mod
 
     monkeypatch.setattr(main_mod.pipeline, "submit", lambda job_id: None)
+
+    class ImmediateTaskContext:
+        def check_cancelled(self):
+            pass
+
+        def progress(self, *args, **kwargs):
+            pass
+
+    def run_task(_kind, _name, work):
+        work(ImmediateTaskContext())
+        return 1
+
+    monkeypatch.setattr(main_mod.tasks, "run_task", run_task)
 
     p = tmp_path / "stuck-review.flac"
     p.write_bytes(b"\x00")
@@ -428,5 +441,3 @@ def test_tag_advisories_holds_path_lock(tmp_path, monkeypatch):
         monkeypatch.setattr(actions.filelock, "path_lock", fake)
         actions.tag_advisories_for_folder(folder_id)
     assert p in locked
-
-

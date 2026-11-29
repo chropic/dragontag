@@ -58,6 +58,8 @@ def test_edit_modal_renders(client, track):
     resp = client.get(f"/library/tracks/{tid}/edit")
     assert resp.status_code == 200
     assert b"edit track" in resp.content
+    assert b'<dialog id="track-edit-dialog"' in resp.content
+    assert b'aria-labelledby="track-edit-title"' in resp.content
 
 
 def test_edit_save_updates_partial_tags_only(client, track, monkeypatch):
@@ -215,6 +217,14 @@ def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
 
     from dragontag.app.tagging.lyrics_fetcher import LyricsResult
 
+    submitted = {}
+
+    def run_task(kind, name, fn):
+        submitted.update(kind=kind, name=name)
+        fn(None)
+        return 321
+
+    monkeypatch.setattr("dragontag.app.main.tasks.run_task", run_task)
     monkeypatch.setattr(
         "dragontag.app.tagging.lyrics_fetcher.fetch_result",
         lambda **kwargs: LyricsResult(
@@ -239,6 +249,8 @@ def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
 
     resp = client.post(f"/library/tracks/{tid}/fetch-lyrics")
     assert resp.status_code == 303
+    assert submitted["kind"] == "fetch_lyrics"
+    assert f"dt_job=321" in resp.headers["location"]
     assert written["path"] == p
     assert written["lyrics"] == "la la la"
     assert written["lyrics_ttml"] == "<tt>timing</tt>"
@@ -248,3 +260,59 @@ def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
         row = s.get(Track, tid)
         assert row.has_lyrics is True
         assert row.advisory == 0
+
+
+def test_fetch_lyrics_does_not_write_protected_track(track, monkeypatch):
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+
+    tid, _ = track
+    with session() as s:
+        row = s.get(Track, tid)
+        row.protected = True
+        s.add(row)
+        s.commit()
+
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **kwargs: pytest.fail("protected tracks must not trigger a provider lookup"),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *args, **kwargs: pytest.fail("protected tracks must not be mutated"),
+    )
+
+    assert fetch_lyrics_for_track(tid) == "protected"
+
+
+def test_cancelled_lyrics_lookup_does_not_write(track, monkeypatch):
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+    from dragontag.app.tagging.lyrics_fetcher import LyricsResult
+    from dragontag.app.tasks import TaskCancelled
+
+    tid, _ = track
+
+    class CancelAfterLookup:
+        checks = 0
+
+        def check_cancelled(self):
+            self.checks += 1
+            if self.checks == 3:
+                raise TaskCancelled()
+
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **kwargs: LyricsResult(
+            text="lyrics", provider="test", sync_level="none",
+        ),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda _path: (None, None),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *args, **kwargs: pytest.fail("cancelled lookup must not write lyrics"),
+    )
+
+    with pytest.raises(TaskCancelled):
+        fetch_lyrics_for_track(tid, ctx=CancelAfterLookup())

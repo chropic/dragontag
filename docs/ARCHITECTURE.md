@@ -8,8 +8,9 @@ symbols for current details.
 
 dragontag is one FastAPI process backed by SQLModel and SQLite. `main._startup`
 initializes the configuration store and database, applies logging settings,
-cleans orphaned atomic-write files, starts one ingest worker, recovers pending
-jobs, optionally starts the drop-folder watcher, and starts the scheduler.
+cleans orphaned atomic-write files, recovers pending jobs, starts one ingest
+worker that feeds durable queued rows from SQLite, optionally starts the
+drop-folder watcher, and starts the scheduler.
 
 The web layer is server-rendered Jinja2 enhanced with HTMX and Alpine.js.
 Templates live under `dragontag/app/web/templates`, extend `base.html`, and use
@@ -34,9 +35,11 @@ layers serve different lifetimes and should not be merged.
 ## Ingest and review flow
 
 Inputs arrive from the watchdog handler, web uploads, or bulk re-tag requests.
-Those entry points create `Job` rows through `pipeline.enqueue` and submit job
-IDs to one in-memory worker queue. Enqueueing serializes its active-job
-deduplication so watcher and HTTP requests cannot create duplicate work.
+Those entry points create `Job` rows through `pipeline.enqueue` and wake the
+single worker. The committed `queued` rows are the durable queue; a missed wake
+cannot strand work, and startup recovers interrupted automatic jobs before the
+feeder starts. Enqueueing serializes its active-job deduplication so watcher and
+HTTP requests cannot create duplicate work.
 
 For files grouped under one source album, `ingest.album` elects one release for
 the group before per-file fallback. Ungrouped identification uses existing tag

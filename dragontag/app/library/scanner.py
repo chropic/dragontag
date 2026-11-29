@@ -8,6 +8,7 @@ immediately.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from sqlmodel import select
@@ -32,45 +33,68 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
     reporting. Returns the count of files processed.
     """
     cfg = settings()
-    files = [
-        p
-        for p in sorted(folder_path.rglob("*"))
-        if p.is_file()
-        and p.suffix.lower() in SUPPORTED_EXTS
-        and not is_path_excluded(
-            p, cfg.scan_filter_patterns, cfg.scan_exclude_dirs, cfg.scan_exclude_files
-        )
-    ]
-    if ctx:
-        ctx.log(f"Scanning {folder_path} — {len(files)} file(s)")
-        ctx.progress(0, len(files))
+    if not folder_path.is_dir():
+        raise OSError(f"Library folder is unavailable: {folder_path}")
+
+    def walk_error(error):
+        raise error
 
     count = 0
     batch: list[Path] = []
-    for p in files:
-        if ctx:
-            ctx.check_cancelled()
-        batch.append(p)
-        if len(batch) >= _BATCH_SIZE:
+    if ctx:
+        ctx.log(f"Scanning {folder_path}")
+        ctx.progress(0)
+    for root, dirs, names in os.walk(folder_path, onerror=walk_error):
+        root_path = Path(root)
+        dirs[:] = sorted(
+            name for name in dirs
+            if not is_path_excluded(
+                root_path / name,
+                cfg.scan_filter_patterns,
+                cfg.scan_exclude_dirs,
+                cfg.scan_exclude_files,
+            )
+        )
+        for name in sorted(names):
+            if ctx:
+                ctx.check_cancelled()
+            path = root_path / name
+            if (
+                path.suffix.lower() not in SUPPORTED_EXTS
+                or is_path_excluded(
+                    path,
+                    cfg.scan_filter_patterns,
+                    cfg.scan_exclude_dirs,
+                    cfg.scan_exclude_files,
+                )
+            ):
+                continue
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            batch.append(path)
+            if len(batch) < _BATCH_SIZE:
+                continue
             _flush_batch(batch, folder_id)
             count += len(batch)
-            batch = []
+            batch.clear()
             if ctx:
-                ctx.progress(count, len(files))
+                ctx.progress(count, item=path.name)
             if count % 500 == 0:
                 log.info("scanner: %d files indexed in %s", count, folder_path)
     if batch:
         _flush_batch(batch, folder_id)
         count += len(batch)
-    removed = _prune_missing(folder_id)
+    removed = _prune_missing(folder_id, scanned_count=count)
     if ctx:
-        ctx.progress(count, len(files))
+        ctx.progress(count, count)
         ctx.log(f"Finished — {count} file(s) indexed" + (f", {removed} stale row(s) pruned" if removed else ""))
     log.info("scanner: finished %s — %d files, %d stale rows pruned", folder_path, count, removed)
     return count
 
 
-def _prune_missing(folder_id: int) -> int:
+def _prune_missing(folder_id: int, *, scanned_count: int) -> int:
     """Delete Track rows in this folder whose file no longer exists on disk.
 
     The scan only upserts rows for files it finds, so without this a deleted
@@ -82,15 +106,33 @@ def _prune_missing(folder_id: int) -> int:
     removed = 0
     with session() as s:
         rows = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
-        for t in rows:
-            if not Path(t.path).exists():
-                # Detach referencing jobs first so Job.track_id never dangles
-                # (same care as the manual delete route in main.py).
-                for j in s.exec(select(Job).where(Job.track_id == t.id)).all():
-                    j.track_id = None
-                    s.add(j)
-                s.delete(t)
-                removed += 1
+
+        def missing_file(track: Track) -> bool:
+            try:
+                Path(track.path).stat()
+                return False
+            except (FileNotFoundError, NotADirectoryError):
+                return True
+
+        missing = [t for t in rows if missing_file(t)]
+        if rows and scanned_count == 0:
+            # shortcut: keep all-empty scans unpruned, even for intentional emptying; add persisted mount identity before allowing it.
+            raise OSError("scan found no audio files; refusing to prune an unverifiable library")
+        if rows and (
+            len(missing) == len(rows)
+            or (len(rows) >= 3 and len(missing) * 3 >= len(rows) * 2)
+        ):
+            raise OSError(
+                f"scan would prune {len(missing)} of {len(rows)} tracks; refusing suspicious mass pruning"
+            )
+        for t in missing:
+            # Detach referencing jobs first so Job.track_id never dangles
+            # (same care as the manual delete route in main.py).
+            for j in s.exec(select(Job).where(Job.track_id == t.id)).all():
+                j.track_id = None
+                s.add(j)
+            s.delete(t)
+            removed += 1
         if removed:
             s.commit()
     return removed

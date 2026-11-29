@@ -44,11 +44,41 @@ def _wait_for_job(job_id: int, timeout: float = 10.0) -> Job:
     raise AssertionError("retag job did not finish in time")
 
 
-def test_retag_returns_immediately_and_enqueues_in_background(client, tmp_path):
+@pytest.mark.parametrize(
+    ("mode", "legacy", "expected"),
+    [
+        (None, None, None),
+        ("default", None, None),
+        ("preview", None, True),
+        ("write", None, False),
+        (None, "on", True),
+        (None, "off", False),
+    ],
+)
+def test_dry_run_run_mode_is_explicit(mode, legacy, expected):
+    from dragontag.app.main import _dry_run_override
+
+    assert _dry_run_override(mode, legacy) is expected
+
+
+def test_dry_run_run_mode_rejects_unknown_value():
+    from dragontag.app.main import _dry_run_override
+
+    with pytest.raises(ValueError):
+        _dry_run_override("maybe", None)
+
+
+def test_retag_returns_immediately_and_enqueues_in_background(client, tmp_path, monkeypatch):
+    from dragontag.app.ingest import bulk
+
+    monkeypatch.setattr(bulk, "submit", lambda _job_id, **_kwargs: None)
     for n in ("01.wav", "02.wav"):
         _make_wav(tmp_path / "Album" / n)
 
-    resp = client.post("/library/bulk-retag", data={"source_path": str(tmp_path), "dry_run": "on"})
+    resp = client.post(
+        "/library/bulk-retag",
+        data={"source_path": str(tmp_path), "dry_run_mode": "preview"},
+    )
 
     assert resp.status_code == 303
     with session() as s:
@@ -67,6 +97,7 @@ def test_retag_returns_immediately_and_enqueues_in_background(client, tmp_path):
             )
         ).all()
     assert len(ingest) == 2
+    assert all(job.dry_run_override is True for job in ingest)
     # Album grouping metadata was applied at enqueue time.
     assert all(j.group_key == str((tmp_path / "Album").resolve()) for j in ingest)
 
@@ -84,7 +115,10 @@ def test_invalid_path_errors_without_creating_a_job(client, tmp_path):
     assert after == before
 
 
-def test_htmx_request_gets_toast_without_redirect(client, tmp_path):
+def test_htmx_request_gets_toast_without_redirect(client, tmp_path, monkeypatch):
+    from dragontag.app.ingest import bulk
+
+    monkeypatch.setattr(bulk, "submit", lambda _job_id, **_kwargs: None)
     _make_wav(tmp_path / "one.wav")
     resp = client.post(
         "/library/bulk-retag",

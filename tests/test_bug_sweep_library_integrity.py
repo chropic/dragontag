@@ -75,8 +75,16 @@ def test_move_back_moves_lyric_sidecar(tmp_path):
 
 # ---- _prune_missing: jobs are detached, not left dangling ----
 
-def test_scan_prune_detaches_job_track_id(tmp_path):
+def test_scan_prune_detaches_job_track_id(tmp_path, monkeypatch):
+    from dragontag.app.library import scanner
     from dragontag.app.library.scanner import scan_folder
+
+    keep = tmp_path / "keep.flac"
+    keep.write_bytes(b"\x00audio")
+    monkeypatch.setattr(
+        scanner, "read_existing",
+        lambda path: {"title": Path(path).stem, "artist": "Test"},
+    )
 
     with session() as s:
         folder = LibraryFolder(path=str(tmp_path), label="prune-test")
@@ -88,6 +96,7 @@ def test_scan_prune_detaches_job_track_id(tmp_path):
         s.add(track)
         s.commit()
         s.refresh(track)
+        track_id = track.id
         job = Job(
             source_path="x", original_name="x",
             status=JobStatus.done, track_id=track.id,
@@ -101,6 +110,11 @@ def test_scan_prune_detaches_job_track_id(tmp_path):
 
     with session() as s:
         assert s.get(Job, jid).track_id is None
-        assert s.exec(select(Track).where(Track.library_folder_id == fid)).first() is None
+        assert s.get(Track, track_id) is None
+        tracks = s.exec(select(Track).where(Track.library_folder_id == fid)).all()
+        assert [row.path for row in tracks] == [str(keep)]
+        s.delete(s.get(Job, jid))
+        for row in tracks:
+            s.delete(row)
         s.delete(s.get(LibraryFolder, fid))
         s.commit()

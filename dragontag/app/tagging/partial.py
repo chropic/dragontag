@@ -71,7 +71,8 @@ def _repair_id3_ttml(path: Path, suffix: str, repair, apply: bool) -> int:
     from mutagen.wave import WAVE
 
     try:
-        audio = (MP3 if suffix == ".mp3" else WAVE)(str(path))
+        # Mutagen's version translation can drop unrelated legacy frames.
+        audio = (MP3 if suffix == ".mp3" else WAVE)(str(path), translate=False)
     except id3.ID3UnsupportedVersionError:
         return 0
     tags = audio.tags
@@ -97,9 +98,7 @@ def _repair_id3_ttml(path: Path, suffix: str, repair, apply: bool) -> int:
             if apply:
                 frame.text = replacement
     if apply and changed:
-        if version == 3:
-            tags.update_to_v23()
-        audio.save(str(path), v2_version=version)
+        audio.save(str(path), v2_version=version, v23_sep=None)
     return changed
 
 

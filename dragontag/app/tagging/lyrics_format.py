@@ -291,9 +291,13 @@ def repair_ttml_paragraph_starts(ttml: str) -> str:
             replacements.append((paragraph["begin_span"], _ttml_time(begin)))
     if not replacements:
         return ttml
-    for (start, end), value in reversed(replacements):
-        ttml = ttml[:start] + value + ttml[end:]
-    return ttml
+    parts = []
+    cursor = 0
+    for (start, end), value in replacements:
+        parts.extend((ttml[cursor:start], value))
+        cursor = end
+    parts.append(ttml[cursor:])
+    return "".join(parts)
 
 
 def ttml_timing_level(ttml: str | None) -> str | None:

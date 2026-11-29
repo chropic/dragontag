@@ -149,7 +149,8 @@ def test_mp3_repairs_frames_and_preserves_id3v24(monkeypatch, tmp_path, repairab
             return [f for f in frames if f.FrameID == frame_id]
 
     class _MP3:
-        def __init__(self, _path):
+        def __init__(self, _path, *, translate):
+            assert not translate
             self.tags = tags
 
         def save(self, _path, **kwargs):
@@ -170,29 +171,27 @@ def test_mp3_repairs_frames_and_preserves_id3v24(monkeypatch, tmp_path, repairab
 
 
 def test_wav_preserves_id3v23(tmp_path, repairable_ttml):
-    from mutagen.id3 import ID3, TDAT, TXXX, TYER
-    from mutagen.wave import WAVE, _WaveFile
+    from mutagen.id3 import RVAD, TDAT, TXXX, TYER
+    from mutagen.wave import WAVE
 
     first, fixed = repairable_ttml
     path = tmp_path / "v23.wav"
     _make_wav(path)
     audio = WAVE(str(path))
     audio.add_tags()
-    audio.tags.add(TXXX(encoding=3, desc="LYRICS_TTML", text=[first]))
+    audio.tags.add(TXXX(encoding=3, desc="LYRICS_TTML", text=[first, "keep"]))
     audio.tags.add(TYER(encoding=3, text="2024"))
     audio.tags.add(TDAT(encoding=3, text="2911"))
-    audio.save(str(path), v2_version=3)
+    audio.tags.add(RVAD(adjustments=[1, -2]))
+    audio.save(str(path), v2_version=3, v23_sep=None)
 
     assert partial.repair_embedded_ttml(path) == 1
-    result = WAVE(str(path))
-    assert result.tags.version[:2] == (2, 3)
-    assert result.tags.getall("TXXX:LYRICS_TTML")[0].text == [fixed]
-    with path.open("rb") as file:
-        file.seek(_WaveFile(file)["id3"].data_offset)
-        raw_tags = ID3()
-        raw_tags.load(file, translate=False)
+    raw_tags = WAVE(str(path), translate=False).tags
+    assert raw_tags.version[:2] == (2, 3)
+    assert raw_tags.getall("TXXX:LYRICS_TTML")[0].text == [fixed, "keep"]
     assert raw_tags.getall("TYER")[0].text == ["2024"]
     assert raw_tags.getall("TDAT")[0].text == ["2911"]
+    assert raw_tags.getall("RVAD")[0].adjustments == [1, -2]
     assert not raw_tags.getall("TDRC")
 
 
@@ -352,7 +351,7 @@ def test_unsupported_id3v22_is_skipped_without_staging(
             return [frame]
 
     class _MP3:
-        def __init__(self, _path):
+        def __init__(self, _path, *, translate):
             self.tags = _Tags()
 
     monkeypatch.setattr("mutagen.mp3.MP3", _MP3)

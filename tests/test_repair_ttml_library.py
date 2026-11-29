@@ -244,11 +244,12 @@ def test_symlinks_hardlinks_and_quarantine_are_skipped(
     assert result["repaired_audio"] == 0
 
 
-def test_configured_quarantine_skips_its_tree_and_library_roots_inside_it(
-    library_roots, tmp_path, monkeypatch
+@pytest.mark.parametrize("configured", [False, True])
+def test_quarantine_skips_its_tree_and_library_roots_inside_it(
+    library_roots, monkeypatch, configured
 ):
     roots, ids = library_roots
-    quarantine = roots[0] / "safe-trash"
+    quarantine = roots[0] / ("safe-trash" if configured else ".dragontag-trash")
     nested_library = quarantine / "nested-library"
     nested_library.mkdir(parents=True)
     quarantined = quarantine / "inside.flac"
@@ -263,13 +264,28 @@ def test_configured_quarantine_skips_its_tree_and_library_roots_inside_it(
         ids.append(folder_id)
 
     calls = _repair_fakes(monkeypatch)
-    _settings(monkeypatch, quarantine_path=str(quarantine))
+    _settings(monkeypatch, quarantine_path=str(quarantine) if configured else "")
 
     result = actions.repair_ttml_all_libraries()
 
     assert not calls
     assert result["scanned"] == 0
     assert quarantined.read_bytes() == nested.read_bytes() == b"old"
+
+
+def test_walk_ignores_atomic_write_temporary_files(library_roots, monkeypatch):
+    roots, _ids = library_roots
+    audio = roots[0] / ".dgtag-in-progress.flac"
+    audio.write_bytes(b"old")
+    sidecar = roots[1] / ".dgtag-in-progress.ttml"
+    sidecar.write_text('<p begin="0">text</p>', encoding="utf-8")
+    calls = _repair_fakes(monkeypatch)
+    _settings(monkeypatch)
+
+    assert actions.repair_ttml_all_libraries()["scanned"] == 0
+    assert not calls
+    assert audio.read_bytes() == b"old"
+    assert sidecar.read_text(encoding="utf-8") == '<p begin="0">text</p>'
 
 
 def test_inaccessible_root_is_logged_and_other_roots_are_still_repaired(

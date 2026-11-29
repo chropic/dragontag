@@ -1874,7 +1874,9 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
         except (OSError, RuntimeError) as exc:
             report_failure(f"Could not resolve quarantine root for {root} ({type(exc).__name__})")
             continue
-        if resolved_root.is_relative_to(qroot_resolved):
+        if resolved_root.is_relative_to(qroot_resolved) or any(
+            part.startswith(_QUARANTINE_DIRNAME) for part in resolved_root.parts
+        ):
             if ctx:
                 ctx.log(f"Skipped library root inside quarantine: {root}")
             continue
@@ -1932,6 +1934,8 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
                 for name in sorted(filenames):
                     if ctx:
                         ctx.check_cancelled()
+                    if name.startswith(".dgtag-"):
+                        continue
                     path = directory / name
                     ext = path.suffix.lower()
                     if ext not in SUPPORTED_EXTS and ext != ".ttml":

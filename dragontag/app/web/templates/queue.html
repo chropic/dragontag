@@ -106,6 +106,10 @@
         <td class="py-2 pr-3 text-[#5a5a5a] text-xs">{{ format_local(j.updated_at) }}</td>
         <td class="py-2">
           <div class="flex gap-2 text-xs">
+            <button type="button" class="text-[#8a8a8a] hover:text-white"
+                    aria-expanded="false" aria-controls="log-{{ j.id }}"
+                    hx-get="/jobs/{{ j.id }}/log" hx-target="#log-cell-{{ j.id }}"
+                    onclick="this.setAttribute('aria-expanded', !document.getElementById(this.getAttribute('aria-controls')).classList.toggle('hidden'))">log</button>
             {% if j.status.value == 'queued' %}
             <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline">
               <button class="text-[#8a8a8a] hover:text-[#ffb4b4]">cancel</button>
@@ -126,7 +130,7 @@
         </td>
       </tr>
       <tr id="log-{{ j.id }}" class="hidden border-b border-[#141414]">
-        <td colspan="7" class="p-0"></td>
+        <td id="log-cell-{{ j.id }}" colspan="7" class="p-0"></td>
       </tr>
     {% else %}
       <tr><td class="py-4 text-[#8a8a8a]" colspan="7">No jobs yet.</td></tr>

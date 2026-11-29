@@ -309,6 +309,24 @@ def test_job_log_endpoint_escapes_html(client):
     assert "&lt;script&gt;" in resp.text
 
 
+def test_queue_can_expand_ttml_repair_log(client):
+    with session() as s:
+        job = Job(
+            source_path="", original_name="Repair TTML lyrics (all libraries)",
+            kind="repair_ttml", status=JobStatus.done, log="TTML repair finished",
+        )
+        s.add(job)
+        s.commit()
+        job_id = job.id
+
+    queue = client.get("/queue?page_size=200")
+    assert queue.status_code == 200
+    assert f'aria-controls="log-{job_id}"' in queue.text
+    assert f'hx-get="/jobs/{job_id}/log" hx-target="#log-cell-{job_id}"' in queue.text
+    assert f'id="log-cell-{job_id}"' in queue.text
+    assert "TTML repair finished" in client.get(f"/jobs/{job_id}/log").text
+
+
 def test_incomplete_redirects_to_completions(client):
     # The old Incomplete tab lives on the Completions page now; the rows
     # render via the missing-tracks section fragment (tested in

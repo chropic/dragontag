@@ -1836,6 +1836,7 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
         "failures": 0,
     }
     if ctx:
+        ctx.log(f"Checking {len(roots)} configured library root(s) for TTML timing issues.")
         ctx.progress(0)
 
     def report_failure(message: str) -> None:
@@ -1894,6 +1895,9 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
             if ctx:
                 ctx.log(f"Skipped excluded library root: {root}")
             continue
+
+        if ctx:
+            ctx.log(f"Scanning {root}")
 
         def walk_error(exc: OSError) -> None:
             failed_path = Path(exc.filename) if exc.filename else root
@@ -1964,6 +1968,8 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
                                 "repaired_audio" if ext in SUPPORTED_EXTS
                                 else "repaired_sidecars"
                             ] += 1
+                            if ctx:
+                                ctx.log(f"Repaired TTML: {path}")
                         elif result == "unchanged":
                             stats["unchanged"] += 1
                         else:
@@ -1972,7 +1978,7 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
                         raise
                     except Exception as exc:
                         report_failure(
-                            f"Could not repair {path.name} ({type(exc).__name__})"
+                            f"Could not repair {path} ({type(exc).__name__})"
                         )
         except TaskCancelled:
             raise

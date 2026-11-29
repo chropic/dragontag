@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from stat import S_ISREG
 
 from sqlmodel import select
 
@@ -48,12 +49,7 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
         root_path = Path(root)
         dirs[:] = sorted(
             name for name in dirs
-            if not is_path_excluded(
-                root_path / name,
-                [],
-                cfg.scan_exclude_dirs,
-                cfg.scan_exclude_files,
-            )
+            if not is_path_excluded(root_path / name, [], cfg.scan_exclude_dirs)
         )
         for name in sorted(names):
             if ctx:
@@ -70,7 +66,8 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
             ):
                 continue
             try:
-                path.stat()
+                if not S_ISREG(path.stat().st_mode):
+                    continue
             except FileNotFoundError:
                 continue
             batch.append(path)

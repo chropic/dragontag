@@ -18,7 +18,6 @@ from __future__ import annotations
 import logging
 import threading
 import traceback
-from contextlib import contextmanager
 from pathlib import Path
 
 import requests
@@ -92,8 +91,7 @@ def enqueue(
     group_key: str | None = None,
     manual_selection: bool = False,
 ) -> Job:
-    """Persist a new ``Job`` and return it. Doesn't submit to the worker —
-    callers call :func:`submit` after committing so the worker can see the row.
+    """Persist a ``Job`` and return it. Call :func:`submit` to wake the feeder.
 
     ``dry_run`` is a per-job override: ``None`` follows the global
     ``settings().dry_run``; ``True``/``False`` is an explicit choice for this
@@ -116,42 +114,75 @@ def enqueue(
     apart. ``None`` keeps the per-track path.
     """
     with operation_lock(), _enqueue_lock, session() as s:
-        existing = s.exec(
-            select(Job).where(
-                Job.source_path == str(path),
-                Job.status.in_(_ACTIVE_STATUSES),
-            )
-        ).first()
-        if existing:
-            if requeue_reviews and existing.status == JobStatus.needs_review:
-                _set(
-                    existing,
-                    status=JobStatus.queued,
-                    review_reason=None,
-                    error=None,
-                    dry_run_override=dry_run,
-                    group_key=group_key,
-                    manual_selection=manual_selection,
-                )
-                s.add(existing)
-                s.commit()
-                s.refresh(existing)
-                if group_key:
-                    from . import album as album_grouping
-                    album_grouping.invalidate(group_key)
-            return existing
-        job = Job(
-            source_path=str(path),
-            original_name=path.name,
-            status=JobStatus.queued,
-            dry_run_override=dry_run,
-            group_key=group_key,
-            manual_selection=manual_selection,
+        job = _stage_job(
+            s, path, dry_run=dry_run, requeue_reviews=requeue_reviews,
+            group_key=group_key, manual_selection=manual_selection,
         )
-        s.add(job)
         s.commit()
         s.refresh(job)
         return job
+
+
+def enqueue_directory(
+    paths: list[Path], *, dry_run: bool | None, group_key: str | None, ctx=None,
+) -> list[int]:
+    """Publish a manual re-tag directory as one transaction."""
+    with filelock.paths_lock(paths), operation_lock(), _enqueue_lock, session() as s:
+        jobs = []
+        for path in paths:
+            if ctx:
+                ctx.check_cancelled()
+            if is_track_protected(s, path):
+                log.info("bulk: skipped protected track %s", path)
+                continue
+            jobs.append(_stage_job(
+                s, path, dry_run=dry_run, requeue_reviews=True,
+                group_key=group_key, manual_selection=True,
+            ))
+        if ctx:
+            ctx.check_cancelled()
+        s.flush()
+        ids = [job.id for job in jobs]
+        s.commit()
+        return ids
+
+
+def _stage_job(
+    s: Session, path: Path, *, dry_run: bool | None, requeue_reviews: bool,
+    group_key: str | None, manual_selection: bool,
+) -> Job:
+    existing = s.exec(
+        select(Job).where(
+            Job.source_path == str(path),
+            Job.status.in_(_ACTIVE_STATUSES),
+        )
+    ).first()
+    if existing:
+        if requeue_reviews and existing.status == JobStatus.needs_review:
+            _set(
+                existing,
+                status=JobStatus.queued,
+                review_reason=None,
+                error=None,
+                dry_run_override=dry_run,
+                group_key=group_key,
+                manual_selection=manual_selection,
+            )
+            s.add(existing)
+            if group_key:
+                from . import album as album_grouping
+                album_grouping.invalidate(group_key)
+        return existing
+    job = Job(
+        source_path=str(path),
+        original_name=path.name,
+        status=JobStatus.queued,
+        dry_run_override=dry_run,
+        group_key=group_key,
+        manual_selection=manual_selection,
+    )
+    s.add(job)
+    return job
 
 
 # ---------------------------------------------------------------------------
@@ -1233,25 +1264,16 @@ _worker_thread: threading.Thread | None = None
 _worker_lock = threading.Lock()
 _worker_stop = threading.Event()
 _worker_wake = threading.Event()
-_group_publication_lock = threading.Lock()
-
-
-@contextmanager
-def group_enqueue_barrier():
-    """Keep the feeder from seeing a partially persisted album group."""
-    with _group_publication_lock:
-        yield
 
 
 def _next_queued_job_id() -> int | None:
-    with _group_publication_lock:
-        with session() as s:
-            return s.exec(
-                select(Job.id)
-                .where(Job.kind == "ingest", Job.status == JobStatus.queued)
-                .order_by(Job.id)
-                .limit(1)
-            ).first()
+    with session() as s:
+        return s.exec(
+            select(Job.id)
+            .where(Job.kind == "ingest", Job.status == JobStatus.queued)
+            .order_by(Job.id)
+            .limit(1)
+        ).first()
 
 
 def _worker_loop(stop: threading.Event, wake: threading.Event) -> None:
@@ -1266,8 +1288,10 @@ def _worker_loop(stop: threading.Event, wake: threading.Event) -> None:
             job_id = _next_queued_job_id()
         except Exception:
             log.exception("worker could not read queued jobs")
-            wake.wait(0.25)
+            stop.wait(0.25)
             continue
+        if stop.is_set():
+            return
         if job_id is None:
             wake.wait(5)
             continue
@@ -1275,6 +1299,7 @@ def _worker_loop(stop: threading.Event, wake: threading.Event) -> None:
             process(job_id)
         except Exception:
             log.exception("worker error")
+            stop.wait(0.25)
 
 
 def start_worker() -> None:

@@ -12,8 +12,8 @@ via different (but equivalent) path strings still serializes correctly.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 _locks: dict[str, threading.Lock] = {}
@@ -27,10 +27,22 @@ def _key(path: Path) -> str:
         return str(path)
 
 
+def _lock_for_key(key: str):
+    with _meta_lock:
+        return _locks.setdefault(key, threading.Lock())
+
+
 @contextmanager
 def path_lock(path: Path) -> Iterator[None]:
-    key = _key(path)
-    with _meta_lock:
-        lock = _locks.setdefault(key, threading.Lock())
-    with lock:
+    with _lock_for_key(_key(path)):
         yield
+
+
+@contextmanager
+def paths_lock(paths: Iterable[Path]) -> Iterator[list[Path]]:
+    """Lock each resolved path once, in a consistent order."""
+    keys = sorted({_key(path) for path in paths})
+    with ExitStack() as locks:
+        for key in keys:
+            locks.enter_context(_lock_for_key(key))
+        yield [Path(key) for key in keys]

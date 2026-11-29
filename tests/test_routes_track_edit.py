@@ -1,6 +1,7 @@
 """Per-track edit menu: manual tag edit, protect-from-overwrite toggle,
 MB/AcoustID apply-match, and single-track LRCLIB lyrics fetch."""
 import types
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -240,6 +241,19 @@ def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
         lambda path: (None, None),
     )
     written = {}
+
+    @contextmanager
+    def check_cache_before_unlock(_path):
+        yield
+        if written:
+            with session() as s:
+                row = s.get(Track, tid)
+                assert row.has_lyrics is True
+                assert row.advisory == 0
+
+    monkeypatch.setattr(
+        "dragontag.app.library.filelock.path_lock", check_cache_before_unlock
+    )
     monkeypatch.setattr(
         "dragontag.app.tagging.partial.write_lyrics",
         lambda path, lyrics, advisory, lyrics_ttml=None: written.update(
@@ -255,11 +269,6 @@ def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
     assert written["lyrics"] == "la la la"
     assert written["lyrics_ttml"] == "<tt>timing</tt>"
     assert written["advisory"] == 0
-
-    with session() as s:
-        row = s.get(Track, tid)
-        assert row.has_lyrics is True
-        assert row.advisory == 0
 
 
 def test_fetch_lyrics_does_not_write_protected_track(track, monkeypatch):

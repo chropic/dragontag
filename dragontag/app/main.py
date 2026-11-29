@@ -2062,7 +2062,7 @@ def resolve_conflict(
     action: str = Form(...),  # "replace" | "rename" | "skip" | "skip_delete"
 ):
     """Handle a destination-exists conflict per user choice."""
-    from .library.filelock import path_lock
+    from .library.filelock import path_lock, paths_lock
 
     allowed_actions = {"replace", "rename", "skip", "skip_delete"}
     if action not in allowed_actions:
@@ -2119,8 +2119,7 @@ def resolve_conflict(
             try:
                 # Lock in stable order so simultaneous conflict forms cannot
                 # race comparison/deletion or deadlock each other.
-                first, second = sorted((src, dest), key=lambda p: str(p))
-                with path_lock(first), path_lock(second):
+                with paths_lock((src, dest)):
                     duplicate, reason = _verified_duplicate(src, dest)
                     if not duplicate:
                         job.log = append_job_log(job.log, f"Skip + Delete refused: {reason}\n")

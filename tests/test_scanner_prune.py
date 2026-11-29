@@ -64,6 +64,8 @@ def test_filename_filter_does_not_prune_matching_directory(folder, monkeypatch):
     fid, root = folder
     path = root / "Live" / "track.wav"
     _make_wav(path)
+    _make_wav(root / "Live" / "Live recording.wav")
+    (root / "directory.wav").symlink_to(path.parent, target_is_directory=True)
     monkeypatch.setattr(
         scanner,
         "settings",
@@ -81,6 +83,16 @@ def test_filename_filter_does_not_prune_matching_directory(folder, monkeypatch):
     with session() as s:
         rows = s.exec(select(Track).where(Track.library_folder_id == fid)).all()
     assert [row.path for row in rows] == [str(path)]
+
+
+@pytest.mark.skipif(not hasattr(scanner.os, "mkfifo"), reason="requires POSIX FIFOs")
+def test_scan_skips_audio_named_fifo(folder, monkeypatch):
+    fid, root = folder
+    fifo = root / "stream.wav"
+    scanner.os.mkfifo(fifo)
+    monkeypatch.setattr(scanner, "read_existing", lambda p: {"title": p.stem})
+
+    assert scan_folder(root, fid) == 0
 
 
 @pytest.mark.parametrize("root_exists", [False, True])

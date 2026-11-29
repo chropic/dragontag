@@ -120,3 +120,16 @@ def test_restart_marks_manual_selection_inert_before_feeder_starts(
         assert s.get(Job, recoverable_id).status == JobStatus.queued
         assert s.get(Job, maintenance_id).status == JobStatus.error
     assert pipeline._worker_thread is None
+
+
+def test_feeder_does_not_start_a_job_if_stopped_during_selection(monkeypatch):
+    stop = threading.Event()
+
+    def select_job():
+        stop.set()
+        return 1
+
+    monkeypatch.setattr(pipeline, "_next_queued_job_id", select_job)
+    monkeypatch.setattr(pipeline, "process", lambda _: pytest.fail("worker already stopped"))
+
+    pipeline._worker_loop(stop, threading.Event())

@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -59,13 +58,14 @@ def test_replaygain_skips_album_with_any_protected_track(folder, monkeypatch):
     assert called == []
 
 
-def test_replaygain_locks_symlinked_tracks_once(folder, tmp_path, monkeypatch):
+def test_replaygain_passes_only_locked_indexed_files(folder, tmp_path, monkeypatch):
     album = tmp_path / "Other" / "Album"
     audio = album / "01.wav"
     alias = album / "alias.wav"
     album.mkdir(parents=True)
     audio.write_bytes(b"audio")
     alias.symlink_to(audio)
+    (album / "unindexed.wav").write_bytes(b"audio")
     with db.session() as s:
         s.add_all([
             Track(path=str(audio), library_folder_id=folder),
@@ -77,11 +77,11 @@ def test_replaygain_locks_symlinked_tracks_once(folder, tmp_path, monkeypatch):
     called = []
 
     @contextmanager
-    def fake_path_lock(path):
-        lock_paths.append(actions.filelock._key(path))
+    def fake_path_lock(key):
+        lock_paths.append(key)
         yield
 
-    monkeypatch.setattr(actions.filelock, "path_lock", fake_path_lock)
+    monkeypatch.setattr(actions.filelock, "_lock_for_key", fake_path_lock)
     monkeypatch.setattr(actions, "_find_replaygain_tool", lambda: "/usr/bin/rsgain")
     monkeypatch.setattr(
         actions,
@@ -96,5 +96,5 @@ def test_replaygain_locks_symlinked_tracks_once(folder, tmp_path, monkeypatch):
     result = actions.recompute_replaygain(folder)
 
     assert result["failed"] == 0
-    assert len(called) == 1
+    assert called == [(["/usr/bin/rsgain", "custom", "-a", "-s", "i", "-c", "p", str(audio.resolve())],)]
     assert lock_paths == [actions.filelock._key(audio)]

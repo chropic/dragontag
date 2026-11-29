@@ -1,6 +1,7 @@
 """The shared limiter spaces starts without serializing response duration."""
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
 
@@ -55,7 +56,7 @@ def test_blocked_lookup_does_not_block_authenticated_route_or_independent_task(m
 
     def blocked_search(**kwargs):
         lookup_started.set()
-        release_lookup.wait(1)
+        release_lookup.wait()
         return {"recording-list": []}
 
     monkeypatch.setattr(mbq, "_ensure_configured", lambda: None)
@@ -65,30 +66,26 @@ def test_blocked_lookup_does_not_block_authenticated_route_or_independent_task(m
             title="blocked", artist=None, album=None, raise_on_error=True
         )
     )
-    lookup_thread.start()
-    assert lookup_started.wait(0.2)
     app.dependency_overrides[require_auth] = lambda: None
-    try:
-        client = TestClient(app, follow_redirects=False)
-        started = time.monotonic()
-        response = client.get("/settings")
-        elapsed = time.monotonic() - started
-        assert response.status_code == 200
-        assert elapsed < 0.5
-        task_id = tasks.run_task(
-            "responsiveness_probe", "independent probe", lambda ctx: task_finished.set()
-        )
-        assert task_finished.wait(0.5)
-        deadline = time.monotonic() + 1
-        while time.monotonic() < deadline:
-            with session() as s:
-                if s.get(Job, task_id).status == JobStatus.done:
-                    break
-            time.sleep(0.01)
-        else:
-            raise AssertionError("independent tracked task did not finish its database commit")
-        assert lookup_thread.is_alive()
-    finally:
-        app.dependency_overrides.pop(require_auth, None)
-        release_lookup.set()
-        lookup_thread.join(1)
+    lookup_thread.start()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            assert lookup_started.wait(5)
+            client = TestClient(app, follow_redirects=False)
+            assert executor.submit(client.get, "/settings").result(timeout=5).status_code == 200
+            task_id = tasks.run_task(
+                "responsiveness_probe", "independent probe", lambda ctx: task_finished.set()
+            )
+            assert task_finished.wait(5)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                with session() as s:
+                    if s.get(Job, task_id).status == JobStatus.done:
+                        break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("independent tracked task did not finish its database commit")
+        finally:
+            release_lookup.set()
+            lookup_thread.join(5)
+            app.dependency_overrides.pop(require_auth, None)

@@ -6,16 +6,8 @@ import os
 from pathlib import Path
 
 from ..config import settings
-from ..db import session
 from ..library.filters import is_path_excluded
-from ..library.filelock import path_lock
-from .pipeline import (
-    SUPPORTED_EXTS,
-    enqueue,
-    group_enqueue_barrier,
-    is_track_protected,
-    submit,
-)
+from .pipeline import SUPPORTED_EXTS, enqueue_directory, submit
 
 log = logging.getLogger(__name__)
 
@@ -47,26 +39,8 @@ def enqueue_folder(source_path: Path, *, dry_run: bool | None = None, ctx=None) 
         if not paths:
             continue
         group_key = str(Path(root).resolve()) if len(paths) >= 2 else None
-        ids = []
-        with group_enqueue_barrier():
-            for path in paths:
-                with path_lock(path):
-                    with session() as s:
-                        protected = is_track_protected(s, path)
-                    if protected:
-                        log.info("bulk: skipped protected track %s", path)
-                        continue
-                    job = enqueue(
-                        path,
-                        dry_run=dry_run,
-                        requeue_reviews=True,
-                        group_key=group_key,
-                        manual_selection=True,
-                    )
-                    ids.append(job.id)
+        ids = enqueue_directory(paths, dry_run=dry_run, group_key=group_key, ctx=ctx)
         for job_id in ids:
-            if ctx:
-                ctx.check_cancelled()
             submit(job_id)
             count += 1
             if ctx:

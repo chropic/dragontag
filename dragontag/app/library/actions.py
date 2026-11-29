@@ -12,7 +12,6 @@ import re
 import shutil
 import subprocess
 from collections import Counter
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -109,17 +108,17 @@ def fetch_lyrics_for_track(track_id: int, ctx=None) -> str:
                 return "already_present"
         write_lyrics(path, fetched.text, advisory, fetched.ttml)
 
-    # Lyrics are already on disk; a DB failure is a recoverable cache miss.
-    try:
-        with session() as s:
-            track = s.get(Track, track_id)
-            if track and track.path == path_str:
-                track.has_lyrics = True
-                track.advisory = advisory
-                s.add(track)
-                s.commit()
-    except Exception:
-        log.exception("fetch-lyrics: DB sync failed for %s (lyrics already written)", path)
+        # Keep the disk write and cache update ordered with other tag edits.
+        try:
+            with session() as s:
+                track = s.get(Track, track_id)
+                if track and track.path == path_str:
+                    track.has_lyrics = True
+                    track.advisory = advisory
+                    s.add(track)
+                    s.commit()
+        except Exception:
+            log.exception("fetch-lyrics: DB sync failed for %s (lyrics already written)", path)
     return "fetched"
 
 
@@ -355,6 +354,8 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
     Running per album directory (rather than one process over the whole
     library) keeps album-gain semantics identical while giving real progress.
     """
+    from ..ingest.pipeline import is_track_protected
+
     tool = _find_replaygain_tool()
     if not tool:
         if ctx:
@@ -370,10 +371,13 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
 
     album_dirs: dict[Path, list[tuple[int, Path, bool]]] = {}
-    all_tracks = [(t.id, Path(t.path), t.protected) for t in tracks]
+    rsgain = "rsgain" in Path(tool).name.lower()
+    protected_dirs = {
+        parent for track in tracks if track.protected for parent in Path(track.path).parents
+    } if rsgain else set()
     for t in tracks:
         p = Path(t.path)
-        if p.exists():
+        if p.is_file():
             item = (t.id, p, t.protected)
             album_dirs.setdefault(p.parent, []).append(item)
     if not album_dirs:
@@ -389,38 +393,27 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
             ctx.check_cancelled()
             ctx.progress(i, len(dirs), item=d.name)
         files = album_dirs[d]
-        rsgain = "rsgain" in tool
-        lock_files = (
-            [item for item in all_tracks if d in item[1].parents]
-            if rsgain else files
-        )
-        if any(protected for _, _, protected in lock_files):
+        if d in protected_dirs or any(protected for _, _, protected in files):
             skipped_protected += 1
             if ctx:
                 ctx.log(f"{d.name}: skipped because it contains a protected track")
             continue
         try:
-            with ExitStack() as locks:
-                lock_paths = sorted(
-                    {filelock._key(path) for _, path, _ in lock_files}
-                )
-                for path in lock_paths:
-                    locks.enter_context(filelock.path_lock(Path(path)))
+            with filelock.paths_lock(path for _, path, _ in files) as lock_paths:
                 with session() as s:
                     if any(
                         (track := s.get(Track, track_id)) is None
                         or track.path != str(path)
                         or track.protected
-                        for track_id, path, _ in lock_files
-                    ):
+                        for track_id, path, _ in files
+                    ) or any(is_track_protected(s, path) for path in lock_paths):
                         skipped_protected += 1
                         if ctx:
                             ctx.log(f"{d.name}: skipped because a track became protected or moved")
                         continue
-                if rsgain:
-                    cmd = [tool, "easy", str(d)]
-                else:
-                    cmd = [tool, "-a", "-k", *(str(path) for _, path, _ in files)]
+                # Easy mode recurses into files we did not check or lock.
+                options = ["custom", "-a", "-s", "i", "-c", "p"] if rsgain else ["-a", "-k"]
+                cmd = [tool, *options, *(str(path) for path in lock_paths)]
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=60 * 10)
             if r.returncode != 0:
                 failed += 1

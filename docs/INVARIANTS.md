@@ -103,7 +103,9 @@ behavior rather than creating a second active job. Use
 state/reason values. See `test_pipeline_guard.py`.
 
 Committed ingest rows are the durable work queue; `pipeline.submit` only wakes
-the single feeder. Recover interrupted automatic work before starting it, and
+the single feeder. Bulk re-tags commit each source directory as one transaction
+so release election cannot see a partially queued album. Recover interrupted
+automatic work before starting the feeder, and
 never resume `manual_selection` rows unattended after restart. See
 `test_ingest_feeder.py`.
 

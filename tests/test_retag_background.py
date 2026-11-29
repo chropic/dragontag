@@ -1,7 +1,6 @@
 """The retag route must return immediately (the folder walk + per-file enqueue
 used to run in the HTTP request thread and hang the browser on large folders);
 the enqueue now runs as a background 'retag' task that _batch_guard ignores."""
-import threading
 import time
 import wave
 from pathlib import Path
@@ -103,80 +102,39 @@ def test_retag_returns_immediately_and_enqueues_in_background(client, tmp_path, 
     assert all(j.group_key == str((tmp_path / "Album").resolve()) for j in ingest)
 
 
-def test_bulk_album_is_not_visible_until_all_jobs_are_persisted(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail", [False, True])
+def test_bulk_album_is_published_as_one_transaction(tmp_path, monkeypatch, fail):
     from dragontag.app.ingest import bulk, pipeline
 
     source = tmp_path / "library"
     first = source / "Album" / "01.wav"
     _make_wav(first)
-    _make_wav(source / "Album" / "02.wav")
-    monkeypatch.setattr(
-        bulk,
-        "settings",
-        lambda: SimpleNamespace(
-            scan_filter_patterns=[], scan_exclude_dirs=[], scan_exclude_files=[]
-        ),
-    )
+    second = source / "Album" / "02.wav"
+    _make_wav(second)
     monkeypatch.setattr(bulk, "submit", lambda _job_id: None)
+    group_query = select(Job).where(Job.group_key == str(first.parent.resolve()))
 
-    original_enqueue = bulk.enqueue
-    first_persisted = threading.Event()
-    continue_enqueue = threading.Event()
-    selector_started = threading.Event()
-    selection_finished = threading.Event()
-    observed = []
-    failures = []
+    original_stage = pipeline._stage_job
 
-    def pause_after_first(path, **kwargs):
-        job = original_enqueue(path, **kwargs)
-        if path == first:
-            first_persisted.set()
-            if not continue_enqueue.wait(5):
-                raise AssertionError("timed out waiting to finish album enqueue")
-        return job
+    def check_visibility(s, path, **kwargs):
+        if path == second:
+            s.flush()
+            with session() as reader:
+                assert reader.exec(group_query).all() == []
+            if fail:
+                raise OSError("failed to enqueue second track")
+        return original_stage(s, path, **kwargs)
 
-    def enqueue_album():
-        try:
+    monkeypatch.setattr(pipeline, "_stage_job", check_visibility)
+    if fail:
+        with pytest.raises(OSError, match="failed to enqueue second track"):
             bulk.enqueue_folder(source)
-        except BaseException as exc:
-            failures.append(exc)
+    else:
+        assert bulk.enqueue_folder(source) == 2
 
-    def select_job():
-        selector_started.set()
-        try:
-            pipeline._next_queued_job_id()
-            with session() as s:
-                rows = s.exec(
-                    select(Job).where(
-                        Job.kind == "ingest",
-                        Job.group_key == str((source / "Album").resolve()),
-                    )
-                ).all()
-            observed.append(len(rows))
-        except BaseException as exc:
-            failures.append(exc)
-        finally:
-            selection_finished.set()
-
-    monkeypatch.setattr(bulk, "enqueue", pause_after_first)
-    enqueue_thread = threading.Thread(target=enqueue_album)
-    select_thread = threading.Thread(target=select_job)
-    enqueue_thread.start()
-    try:
-        assert first_persisted.wait(5)
-        select_thread.start()
-        assert selector_started.wait(5)
-        assert not selection_finished.wait(0.1)
-    finally:
-        continue_enqueue.set()
-        enqueue_thread.join(5)
-        if select_thread.ident is not None:
-            select_thread.join(5)
-
-    assert not enqueue_thread.is_alive()
-    assert not select_thread.is_alive()
-    assert failures == []
-    assert observed == [2]
+    with session() as s:
+        jobs = s.exec(group_query).all()
+        assert {job.source_path for job in jobs} == (set() if fail else {str(first), str(second)})
 
 
 def test_invalid_path_errors_without_creating_a_job(client, tmp_path):

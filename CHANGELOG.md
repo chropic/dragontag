@@ -5,7 +5,7 @@
 ## WIP - release readiness (2026-08-09)
 
 - Lyrics lookup prefers LiriQo's native word/character timing, stores lyrics in `LYRICS` and timing separately in `LYRICS_TTML` (plus ID3 `SYLT` on MP3/WAV); timestamp syntax does not affect advisory classification, and artist-folder cleanup preserves matching `.lrc` sidecars regardless of iteration order.
-- TTML paragraph starts retain provider timing, and an all-library repair action corrects confidently fingerprinted legacy timing in embedded tags and `.ttml` sidecars.
+- TTML paragraph starts retain provider timing, and an all-library repair action corrects confidently fingerprinted legacy timing in embedded tags and `.ttml` sidecars while preserving ID3v2.3 metadata.
 - Full re-tags preserve embedded lyrics, timing, and advisory when no replacement is found; helper fetches honor skip-if-embedded, and folder/selected re-tags recheck protected tracks under the path lock.
 - Backups are verified and atomically published under collision-safe names; restore rejects unsafe or duplicate archive members and coordinates with active requests, job admission, and scheduler work. Missed schedules are recorded as skipped instead of replayed; manual re-tag selections cannot run unattended.
 - Skip + Delete now requires a locked full-content duplicate check. Durable change and MusicBrainz contribution audit records survive ordinary cleanup.

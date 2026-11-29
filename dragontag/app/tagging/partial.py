@@ -97,6 +97,8 @@ def _repair_id3_ttml(path: Path, suffix: str, repair, apply: bool) -> int:
             if apply:
                 frame.text = replacement
     if apply and changed:
+        if version == 3:
+            tags.update_to_v23()
         audio.save(str(path), v2_version=version)
     return changed
 

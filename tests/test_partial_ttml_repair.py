@@ -170,8 +170,8 @@ def test_mp3_repairs_frames_and_preserves_id3v24(monkeypatch, tmp_path, repairab
 
 
 def test_wav_preserves_id3v23(tmp_path, repairable_ttml):
-    from mutagen.id3 import TXXX
-    from mutagen.wave import WAVE
+    from mutagen.id3 import ID3, TDAT, TXXX, TYER
+    from mutagen.wave import WAVE, _WaveFile
 
     first, fixed = repairable_ttml
     path = tmp_path / "v23.wav"
@@ -179,12 +179,21 @@ def test_wav_preserves_id3v23(tmp_path, repairable_ttml):
     audio = WAVE(str(path))
     audio.add_tags()
     audio.tags.add(TXXX(encoding=3, desc="LYRICS_TTML", text=[first]))
+    audio.tags.add(TYER(encoding=3, text="2024"))
+    audio.tags.add(TDAT(encoding=3, text="2911"))
     audio.save(str(path), v2_version=3)
 
     assert partial.repair_embedded_ttml(path) == 1
     result = WAVE(str(path))
     assert result.tags.version[:2] == (2, 3)
     assert result.tags.getall("TXXX:LYRICS_TTML")[0].text == [fixed]
+    with path.open("rb") as file:
+        file.seek(_WaveFile(file)["id3"].data_offset)
+        raw_tags = ID3()
+        raw_tags.load(file, translate=False)
+    assert raw_tags.getall("TYER")[0].text == ["2024"]
+    assert raw_tags.getall("TDAT")[0].text == ["2911"]
+    assert not raw_tags.getall("TDRC")
 
 
 def test_mp4_repairs_freeforms_and_legacy_lyrics_preserving_metadata(

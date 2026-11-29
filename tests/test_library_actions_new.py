@@ -2,8 +2,10 @@
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from dragontag.app.db import session
+from dragontag.app.main import app, require_auth
 from dragontag.app.library.actions import (
     find_duplicates,
     prune_library,
@@ -41,6 +43,15 @@ def _add_track(fid: int, path: Path, **kw) -> int:
         s.commit()
         s.refresh(t)
         return t.id
+
+
+@pytest.fixture()
+def client():
+    app.dependency_overrides[require_auth] = lambda: None
+    try:
+        yield TestClient(app, follow_redirects=False)
+    finally:
+        app.dependency_overrides.pop(require_auth, None)
 
 
 def test_prune_removes_junk_and_empty_dirs_only(folder):
@@ -84,3 +95,17 @@ def test_find_duplicates_groups_by_mbid_and_tags(folder):
     out = find_duplicates(fid)
     assert out["groups"] == 2
     assert out["files"] == 4
+
+
+def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
+    fid, _root = folder
+
+    response = client.get("/library/tools", params={"folder_id": fid})
+
+    assert response.status_code == 200
+    assert "Reports · read-only" in response.text
+    assert "Apply cleanup" in response.text
+    assert "Prune known junk" in response.text
+    assert 'name="action_keys" value="prune"' in response.text
+    assert 'action="/library/cleanup"' in response.text
+    assert "Audio and non-empty folders are kept." in response.text

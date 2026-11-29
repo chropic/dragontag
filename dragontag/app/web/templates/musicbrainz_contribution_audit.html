@@ -1,6 +1,21 @@
 {% extends "base.html" %}
 {% block title %}MusicBrainz contribution audit — dragontag{% endblock %}
 {% block content %}
+{% if contribution.status in ['preflight', 'preflight_error', 'preflight_cancelled'] %}
+  {% set workflow_step = 2 %}
+{% elif contribution.status == 'draft' %}
+  {% set workflow_step = 3 %}
+{% elif contribution.status == 'handoff' %}
+  {% set workflow_step = 5 %}
+{% elif contribution.status in ['submitted', 'ambiguous', 'refresh_error', 'refresh_cancelled'] %}
+  {% set workflow_step = 6 %}
+{% elif contribution.status == 'verified' or contribution.status in ['apply_failed', 'apply_blocked'] %}
+  {% set workflow_step = 7 %}
+{% elif contribution.status == 'applied' %}
+  {% set workflow_step = 8 %}
+{% else %}
+  {% set workflow_step = 1 %}
+{% endif %}
 <div class="max-w-3xl mx-auto">
   <a href="/musicbrainz/contributions" class="text-[#8a8a8a] hover:text-white">&larr; contribution history</a>
   <h2 class="font-bold text-lg mt-4">Contribution #{{ contribution.id }}</h2>
@@ -9,6 +24,13 @@
     <div class="border border-[#242424] p-3"><span class="text-[#5a5a5a]">mode</span><div>{{ contribution.mode }}</div></div>
     <div class="border border-[#242424] p-3"><span class="text-[#5a5a5a]">status</span><div>{{ contribution.status | replace('_', ' ') }}</div></div>
   </div>
+  <ol aria-label="MusicBrainz contribution steps" class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-4 gap-1 mb-4 text-[10px]">
+    {% for step in ['Draft', 'Check for duplicates', 'Review decisions', 'Open MusicBrainz editor', 'Record result', 'Verify', 'Apply locally'] %}
+    <li {% if loop.index == workflow_step %}aria-current="step"{% endif %} class="border border-[#242424] p-2 {% if loop.index < workflow_step %}text-[#c7f0c7]{% elif loop.index == workflow_step %}border-[#4a4326] text-[#f2e5b5]{% else %}text-[#5a5a5a]{% endif %}">
+      <span class="block text-[#5a5a5a]">{{ loop.index }}.</span>{{ step }}
+    </li>
+    {% endfor %}
+  </ol>
   {% for label, value in [
     ('returned MBIDs', contribution.returned_mbids_json),
     ('returned URLs', contribution.returned_urls_json),

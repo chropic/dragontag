@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 import wave
@@ -79,7 +80,7 @@ def test_queue_renders_metadata_and_one_cover_per_release(client, tmp_path):
         _candidate(f"rec-b-{token}", release, title="Caroline (clean)"),
     ])
 
-    response = client.get("/queue")
+    response = client.get(f"/queue?view=review&job_id={job_id}")
     assert response.status_code == 200
     assert "Caroline" in response.text
     assert "Aminé" in response.text
@@ -89,6 +90,48 @@ def test_queue_renders_metadata_and_one_cover_per_release(client, tmp_path):
     assert f'id="cover_release_explicit_{job_id}"' in response.text
     assert "bulk.querySelectorAll('input[name=job_ids]:checked')" not in response.text
     assert "input[name=job_ids][form=review-bulk-form]:checked" in response.text
+
+
+def test_review_workbench_direct_get_keeps_context_and_separates_list_controls(client, tmp_path):
+    token = uuid.uuid4().hex
+    first = _review_job(tmp_path, [_candidate(f"rec-first-{token}", f"rel-first-{token}")])
+    second = _review_job(tmp_path, [_candidate(f"rec-second-{token}", f"rel-second-{token}")])
+    with session() as s:
+        for job_id in (first, second):
+            job = s.get(Job, job_id)
+            job.review_reason = ReviewReason.no_match
+            s.add(job)
+        s.commit()
+
+    response = client.get(
+        f"/queue?view=review&job_id={first}&page=1&page_size=50&reason=no_match"
+    )
+
+    assert response.status_code == 200
+    page = response.text
+    assert f'data-open-job-id="{first}"' in page
+    assert f"/queue?view=review&amp;job_id={second}&amp;page=1&amp;page_size=50&amp;reason=no_match" in page
+    assert "/queue?view=review&amp;page=1&amp;page_size=50&amp;reason=no_match" in page
+    assert "Caroline" in page
+    assert "Review selected decisions" in page
+    assert "Confirm bulk apply" in page
+    assert "choose a candidate or save complete manual tags" in page
+    assert "cancel all queued" not in page
+    assert (
+        f'href="/review/{first}/contribute?page=1&amp;page_size=50&amp;reason=no_match"'
+        in page
+    )
+    for reason in ReviewReason:
+        assert f'value="{reason.value}"' in page
+
+    row = re.search(
+        rf'<li class="dt-review-list-item[^"]*" data-job-id="{first}">(.*?)</li>',
+        page,
+        re.DOTALL,
+    )
+    assert row
+    assert row.group(1).index("<input") < row.group(1).index("<a ")
+    assert "<input" not in row.group(1)[row.group(1).index("<a "):row.group(1).index("</a>")]
 
 
 def test_single_and_bulk_apply_ignore_stale_default_and_embed_selected_release_art(
@@ -284,7 +327,7 @@ def test_first_duplicate_apply_keeps_card_second_queues_override(
         assert job.review_reason == ReviewReason.duplicate_detected
         assert job.candidates_json["duplicates"] == [str(duplicate_path)]
 
-    page = client.get("/queue")
+    page = client.get(f"/queue?view=review&job_id={job_id}")
     assert "Possible duplicate already in this library" in page.text
     assert "Apply anyway" in page.text
     assert str(duplicate_path) in page.text

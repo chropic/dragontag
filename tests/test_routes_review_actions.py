@@ -16,7 +16,7 @@ from dragontag.app.db import session
 from dragontag.app.identify import musicbrainz as mbq  # noqa: F401 (kept parallel to other suites)
 from dragontag.app.ingest import pipeline as pipeline_mod
 from dragontag.app.main import app, require_auth
-from dragontag.app.models import Job, JobStatus
+from dragontag.app.models import Job, JobStatus, LibraryFolder
 
 
 @pytest.fixture()
@@ -36,6 +36,25 @@ def _review_job() -> int:
         s.commit()
         s.refresh(j)
         return j.id
+
+
+def test_review_deep_link_opens_outside_current_page(client):
+    jid = _review_job()
+    response = client.get(f"/queue?view=review&page=999&job_id={jid}")
+    assert response.status_code == 200
+    assert f'data-open-job-id="{jid}"' in response.text
+    assert f'action="/review/{jid}/skip"' in response.text
+    assert f'action="/review/{jid}/manual-apply"' in response.text
+
+
+def test_plain_manual_error_renders_notice_in_returned_html(client):
+    jid = _review_job()
+    response = client.post(f"/review/{jid}/manual-apply", data={"title": ""})
+    assert response.status_code == 303
+    detail = client.get(response.headers["location"])
+    assert 'role="alert"' in detail.text
+    assert "Manual tag needs at least a title and an artist." in detail.text
+    assert f'data-open-job-id="{jid}"' in detail.text
 
 
 # ---- X / skip ----
@@ -93,7 +112,7 @@ def test_delete_review_source_also_removes_lyric_sidecar(client):
 
 def test_queue_renders_delete_before_apply_for_each_review_item(client):
     job_id = _review_job()
-    response = client.get("/queue")
+    response = client.get(f"/queue?view=review&job_id={job_id}")
     assert response.status_code == 200
     start = response.text.index(f'id="review-delete-form-{job_id}"')
     apply = response.text.index('data-label="Apply"', start)
@@ -289,7 +308,7 @@ def test_mb_search_accepts_mb_prefixed_params(client, monkeypatch):
 
 def test_queue_mb_search_is_isolated_from_apply_form_htmx_attributes(client):
     jid = _review_job()
-    r = client.get("/queue")
+    r = client.get(f"/queue?view=review&job_id={jid}")
     assert r.status_code == 200
     button = r.text.split(f'id="mb-search-btn-{jid}"', 1)[1].split("</button>", 1)[0]
     assert 'hx-disinherit="*"' in button
@@ -301,22 +320,37 @@ def test_queue_mb_search_is_isolated_from_apply_form_htmx_attributes(client):
     assert f'hx-include="#mb-search-{jid} input"' in button
 
 
-def test_library_queues_multiple_selected_actions(client, monkeypatch):
+def test_library_queues_multiple_selected_actions(client, monkeypatch, tmp_path):
     from dragontag.app import main as main_mod
     from dragontag.app.library import actions
+
+    with session() as s:
+        folder = LibraryFolder(path=str(tmp_path), label="test")
+        s.add(folder)
+        s.commit()
+        s.refresh(folder)
+        folder_id = folder.id
 
     queued = []
     monkeypatch.setattr(main_mod.tasks, "run_task", lambda kind, name, fn: queued.append((kind, name, fn)))
     monkeypatch.setitem(actions.LIBRARY_ACTIONS, "test_one", ("Test one", "", lambda folder_id, ctx=None: None))
     monkeypatch.setitem(actions.LIBRARY_ACTIONS, "test_two", ("Test two", "", lambda folder_id, ctx=None: None))
 
-    r = client.post(
-        "/library/actions",
-        data={"folder_id": "42", "action_keys": ["test_one", "test_two", "test_one"]},
-    )
-    assert r.status_code == 303
-    assert [item[0] for item in queued] == ["test_one", "test_two"]
-    assert "Queued+2+helper%2Freport+jobs" in r.headers["location"]
+    try:
+        r = client.post(
+            "/library/actions",
+            data={"folder_id": str(folder_id), "action_keys": ["test_one", "test_two", "test_one"]},
+        )
+        assert r.status_code == 303
+        assert [item[0] for item in queued] == ["test_one", "test_two"]
+        assert f"folder_id={folder_id}" in r.headers["location"]
+        assert "Queued+2+library+action%28s%29" in r.headers["location"]
+    finally:
+        with session() as s:
+            row = s.get(LibraryFolder, folder_id)
+            if row:
+                s.delete(row)
+                s.commit()
 
 
 def test_library_actions_requires_a_selection(client, monkeypatch):

@@ -1,61 +1,44 @@
 # Frontend
 
 dragontag uses server-rendered Jinja2 templates with HTMX and Alpine.js. The
-interface is deliberately a compact terminal/TUI rather than a generic web-app
-theme. Preserve that identity when changing templates or styles.
+interface is a compact music-library workspace; preserve the quiet terminal
+identity without adding CRT effects or ornament.
 
 ## Visual contract
 
-- **Palette:** true or near black surfaces with one restrained phosphor-green
-  accent. Green indicates focus, active state, progress, or success; amber is
-  review/warning and red is failure. Do not add gradients, decorative color
-  blooms, or unrelated accent colors.
+- **Palette:** canvas `#0B0D0B`, surface `#151915`, text `#E8EEE8`, secondary
+  `#A6B0A6`, accent `#C7F0C7`, warning `#F2C879`, and danger `#FFB4B4`.
+  Verify contrast for text, field boundaries, and focus indicators.
 - **Type:** use the vendored JetBrains Mono family with IBM Plex Mono fallback.
-  The interface is monospace throughout. Keep ASCII art compatible with the
-  available font subsets; unsupported box-drawing glyphs can break alignment.
-- **Geometry:** corners stay square. Do not introduce rounded cards, pill-shaped
-  decoration, floating card stacks, or generic icon tiles.
-- **Texture:** reuse the established `.dt-*` components—panels and reticles,
-  labels, status bar and keys, cursor, and meter. The scanline and restrained
-  phosphor text treatment are the intentional CRT effects; do not add box
-  glows, pulsing dots, or entrance effects that hide content until JavaScript
-  runs.
-- **Hierarchy:** reserve chips for real status values, keep copy concise and
-  human-readable, and make every control that looks interactive work. Preserve
-  deliberate gutters, alignment, contrast, and keyboard hints.
-- **Responsive behavior:** wide tables scroll within their containers and the
-  navigation row scrolls rather than widening the page. New layouts must remain
-  usable at the existing narrow breakpoint.
+  Keep body and form controls comfortably readable; reserve compact text for
+  metadata and labels that genuinely benefit from it.
+- **Geometry:** square corners, quiet dividers, and the 4/8/12/16/24/32px
+  spacing scale. Use at most one accent-filled primary action per section.
+- **Hierarchy:** status uses words as well as color. Avoid scanlines, glow,
+  blinking cursors, oversized ASCII art, decorative meters, fixed shortcut
+  strips, and fixed notices that cover controls.
+- **Navigation:** labeled 14rem sidebar from 64rem wide; below that, a labeled
+  Menu disclosure in normal flow. Keep one main landmark, a skip link, visible
+  focus, and current-page `aria-current`.
+- **Responsive behavior:** split list/inspector layouts at 80rem; narrow detail
+  views include a real Back link. Reflow at 320px and 400% zoom without page
+  overflow or nested scroll traps.
 
-Templates extend `dragontag/app/web/templates/base.html`. HTMX fragments use a
-leading underscore. Global shortcuts register through the `dtKeys` registry in
-`base.html`; page-specific bindings stay with their template. Every shortcut
-shown in a status bar must be implemented.
-
-All browser assets are self-hosted. Fonts live under
-`dragontag/app/web/static/fonts`, while HTMX and Alpine live under
-`web/static/vendor`. Do not add CDN dependencies.
+Pages extend `dragontag/app/web/templates/base.html`; HTMX fragments use a
+leading underscore. Keep native Enter, Space, and Escape behavior. Shortcuts
+are browser-local and opt-in. Keep fonts and scripts vendored under
+`dragontag/app/web/static`.
 
 ## Stylesheet build
 
-`app.input.css` is the Tailwind entry point and contains the reusable `.dt-*`
-component layer. `tailwind.config.js` defines the palette, typography,
-zero-radius geometry, and safelist for classes applied only by JavaScript.
-
-The generated stylesheet is committed at
-`dragontag/app/web/static/app.css`. Rebuild it whenever templates add or remove
-utility classes or when `app.input.css` changes:
+After editing template classes or `frontend/app.input.css`, rebuild and commit
+`dragontag/app/web/static/app.css`:
 
 ```bash
 bash frontend/build_css.sh
 ```
 
-The script downloads Tailwind's standalone CLI into the ignored `build_tmp/`
-directory when needed; Node.js is not required. If the download is unavailable,
-do not assume a new class exists—check the committed CSS or defer generation to
-an environment that can run the build.
-
-After UI changes, verify the affected flow in a browser at desktop and narrow
-widths. Check actual clicks, HTMX swaps, form fallbacks, keyboard controls,
-overflow, text contrast, and alignment rather than relying only on template
-inspection.
+The script uses Tailwind's standalone CLI; Node.js is not required.
+Check desktop and narrow layouts in a real browser, including HTMX swaps,
+plain forms, keyboard focus, contrast, and overflow. Report any checks you
+could not run.

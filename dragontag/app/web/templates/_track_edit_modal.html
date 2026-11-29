@@ -1,118 +1,130 @@
-<dialog id="track-edit-dialog"
-        class="fixed inset-0 z-[60] m-0 h-full w-full max-h-none max-w-none border-0 bg-black/80 p-4"
-        aria-modal="true" aria-labelledby="track-edit-title"
-        onclick="if (event.target === this) this.close();">
-  <div class="relative mx-auto bg-[#0a0a0a] border border-[#335533] max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-4 text-sm"
-       style="box-shadow:0 0 50px rgba(0,0,0,.6)">
-    <span class="absolute -top-px -left-px w-2.5 h-2.5 border-t border-l border-[#c7f0c7]"></span>
-    <span class="absolute -top-px -right-px w-2.5 h-2.5 border-t border-r border-[#c7f0c7]"></span>
-    <div class="flex items-center justify-between gap-2">
-      <h3 id="track-edit-title" class="font-bold flex items-center gap-2 shrink-0">
-        <span class="text-[#c7f0c7]">&#9656;</span> edit track
-        {% if t.protected %}<span class="ml-1 text-xs px-1.5 py-0.5 border border-[#4a4326] text-[#f2e5b5]" title="Skipped by library actions">protected</span>{% endif %}
-      </h3>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <form method="post" action="/library/tracks/{{ t.id }}/protect">
-          <button class="px-2 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a] text-xs"
-                  title="{% if t.protected %}Unprotect — allow library actions to overwrite this track again{% else %}Protect this track so library actions (fetch lyrics/covers, advisories, ReplayGain, cleanup, retag) never overwrite your manual edit{% endif %}">
-            {% if t.protected %}unprotect{% else %}protect{% endif %}
-          </button>
-        </form>
-        <form method="post" action="/library/tracks/{{ t.id }}/fetch-lyrics">
-          <button class="px-2 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a] text-xs"
-                  title="Fetch synced/plain lyrics from LRCLIB for this track only">fetch lyrics</button>
-        </form>
-        <button type="button" aria-label="Close track editor" onclick="this.closest('dialog').close()"
-                class="text-[#8a8a8a] hover:text-white text-lg leading-none px-1">&times;</button>
-      </div>
+{% set values = form_values or {} %}
+{% macro context_fields() -%}
+  <input type="hidden" name="folder_id" value="{{ folder_id or '' }}">
+  <input type="hidden" name="q" value="{{ q or '' }}">
+  <input type="hidden" name="page" value="{{ page or 1 }}">
+  <input type="hidden" name="page_size" value="{{ page_size or 50 }}">
+  <input type="hidden" name="sort" value="{{ sort or 'album' }}">
+  <input type="hidden" name="dir" value="{{ dir or 'asc' }}">
+{%- endmacro %}
+
+<div class="space-y-4">
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0">
+      <a href="/library?folder_id={{ folder_id or '' }}&amp;q={{ q | urlencode }}&amp;page={{ page or 1 }}&amp;page_size={{ page_size or 50 }}&amp;sort={{ sort or 'album' }}&amp;dir={{ dir or 'asc' }}"
+         class="inline-block min-h-11 py-2 text-xs text-[#c7f0c7] hover:underline">
+        &larr; Back to tracks
+      </a>
+      <h2 class="flex flex-wrap items-center gap-2 font-bold text-base">
+        <span class="text-[#c7f0c7]">track inspector</span>
+        {% if t.protected %}<span class="border border-[#4a4326] px-2 py-1 text-xs text-[#f2e5b5]">protected</span>{% endif %}
+      </h2>
+      <p class="mt-1 break-all text-xs text-[#8a8a8a]" title="{{ t.path }}">{{ t.path }}</p>
     </div>
-    <p class="text-xs text-[#5a5a5a] truncate" title="{{ t.path }}">{{ t.path }}</p>
-
-    {# ---- manual tag edit ---- #}
-    <form method="post" action="/library/tracks/{{ t.id }}/edit" class="relative space-y-2 border border-[#242424] pt-5 px-3 pb-3">
-      <span class="dt-label">manual tags</span>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Title
-          <input name="title" value="{{ t.title or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Artist
-          <input name="artist" value="{{ t.artist or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Album
-          <input name="album" value="{{ t.album or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Album artist
-          <input name="album_artist" value="{{ t.album_artist or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Track #
-          <input name="track_num" value="{{ t.track_num or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Track total
-          <input name="track_total" value="{{ t.track_total or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Disc #
-          <input name="disc_num" value="{{ t.disc_num or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a]">Disc total
-          <input name="disc_total" value="{{ t.disc_total or '' }}" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        </label>
-      </div>
-      <p class="text-xs text-[#5a5a5a]">Only these fields are touched — genres, dates, MusicBrainz ids and lyrics on the file are left alone.</p>
-      <button class="px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ save tags ]</button>
-    </form>
-
-    {# ---- link to existing album ---- #}
-    <form method="post" action="/library/tracks/{{ t.id }}/link-album" class="relative space-y-2 border border-[#242424] pt-5 px-3 pb-3">
-      <span class="dt-label">link to album</span>
-      <p class="text-xs text-[#5a5a5a]">Inherit album, album artist, disc/track totals and MusicBrainz album ids from an album already in your library. Title, artist and track number are left untouched.</p>
-      <select name="__album_idx"
-              @change="
-                const o = $event.target.selectedOptions[0];
-                const f = $event.target.closest('form');
-                f.querySelector('[name=mb_album_id]').value = o.dataset.mbAlbumId || '';
-                f.querySelector('[name=album]').value = o.dataset.album || '';
-                f.querySelector('[name=album_artist]').value = o.dataset.albumArtist || '';
-              "
-              class="bg-black border border-[#2a2a2a] text-white px-2 py-1 w-full focus:outline-none text-xs">
-        <option value="">&mdash; select an album &mdash;</option>
-        {% for a in albums %}
-        <option value="{{ loop.index }}" data-mb-album-id="{{ a.mb_album_id or '' }}" data-album="{{ a.album or '' }}" data-album-artist="{{ a.album_artist or '' }}">
-          {{ a.album_artist or '?' }} &mdash; {{ a.album }}
-        </option>
-        {% endfor %}
-      </select>
-      <input type="hidden" name="mb_album_id" value="">
-      <input type="hidden" name="album" value="">
-      <input type="hidden" name="album_artist" value="">
-      <button class="px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ link &amp; sync ]</button>
-    </form>
-
-    {# ---- pull from MusicBrainz / AcoustID ---- #}
-    <div class="relative border border-[#242424] pt-5 px-3 pb-3 space-y-2">
-      <span class="dt-label">pull from musicbrainz / acoustid</span>
-      <div class="flex items-center justify-end">
-        <button type="button"
-                hx-post="/library/tracks/{{ t.id }}/identify"
-                hx-target="#track-mb-results-{{ t.id }}"
-                hx-swap="innerHTML"
-                class="px-2 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a] text-xs">
-          identify (AcoustID)
+    <div class="flex flex-wrap gap-2">
+      <form method="post" action="/library/tracks/{{ t.id }}/protect">
+        {{ context_fields() }}
+        <button class="min-h-11 px-3 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:border-[#3a3a3a]"
+                title="{% if t.protected %}Allow library actions to overwrite this track again{% else %}Prevent library actions from overwriting this track{% endif %}">
+          {% if t.protected %}Unprotect{% else %}Protect{% endif %}
         </button>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-        <input id="mb-title-{{ t.id }}" name="title" placeholder="Title" value="{{ t.title or '' }}"
-               class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none"
-               hx-get="/library/tracks/{{ t.id }}/mb-search" hx-target="#track-mb-results-{{ t.id }}"
-               hx-trigger="input changed delay:400ms" hx-include="#mb-artist-{{ t.id }},#mb-album-{{ t.id }}">
-        <input id="mb-artist-{{ t.id }}" name="artist" placeholder="Artist" value="{{ t.artist or '' }}"
-               class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-        <input id="mb-album-{{ t.id }}" name="album" placeholder="Album" value="{{ t.album or '' }}"
-               class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none">
-      </div>
-      <div id="track-mb-results-{{ t.id }}"></div>
-      <form id="track-apply-form-{{ t.id }}" method="post" action="/library/tracks/{{ t.id }}/apply-match">
-        <button class="px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ apply selected match ]</button>
+      </form>
+      <form method="post" action="/library/tracks/{{ t.id }}/fetch-lyrics">
+        {{ context_fields() }}
+        <input type="hidden" name="next" value="/library?folder_id={{ folder_id or '' }}&amp;q={{ q | urlencode }}&amp;page={{ page or 1 }}&amp;page_size={{ page_size or 50 }}&amp;sort={{ sort or 'album' }}&amp;dir={{ dir or 'asc' }}&amp;track_id={{ t.id }}">
+        <button class="min-h-11 px-3 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:border-[#3a3a3a]">Fetch lyrics</button>
       </form>
     </div>
-  </div>
+  </header>
+
+  {% if action_error %}
+  <div class="border border-[#6b3636] bg-[#160d0d] p-3 text-sm text-[#ffb4b4]" role="alert">{{ action_error }}</div>
+  {% endif %}
+
+  <form method="post" action="/library/tracks/{{ t.id }}/edit" class="relative space-y-3 border border-[#242424] p-3">
+    {{ context_fields() }}
+    <h3 class="text-xs uppercase tracking-widest text-[#8a8a8a]">manual tags</h3>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Title
+        <input name="title" value="{{ values.get('title', t.title or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Artist
+        <input name="artist" value="{{ values.get('artist', t.artist or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Album
+        <input name="album" value="{{ values.get('album', t.album or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Album artist
+        <input name="album_artist" value="{{ values.get('album_artist', t.album_artist or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Track number
+        <input name="track_num" inputmode="numeric" value="{{ values.get('track_num', t.track_num or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Track total
+        <input name="track_total" inputmode="numeric" value="{{ values.get('track_total', t.track_total or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Disc number
+        <input name="disc_num" inputmode="numeric" value="{{ values.get('disc_num', t.disc_num or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-[#cfcfcf]">Disc total
+        <input name="disc_total" inputmode="numeric" value="{{ values.get('disc_total', t.disc_total or '') }}" class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      </label>
+    </div>
+    <p class="text-xs text-[#8a8a8a]">Blank values clear these tags. Other tags remain untouched.</p>
+    <button class="min-h-11 px-3 border border-[#335533] text-[#c7f0c7] hover:bg-[#0f140f]">Save tags</button>
+  </form>
+
+  <form method="post" action="/library/tracks/{{ t.id }}/link-album" class="space-y-3 border border-[#242424] p-3">
+    {{ context_fields() }}
+    <h3 class="text-xs uppercase tracking-widest text-[#8a8a8a]">link to an existing album</h3>
+    <p class="text-xs text-[#8a8a8a]">Copy album-level tags from another album in this library. Track title, artist, and number stay unchanged.</p>
+    <label for="album-choice-{{ t.id }}" class="block text-xs text-[#cfcfcf]">Album</label>
+    <select id="album-choice-{{ t.id }}" name="album_index"
+            onchange="
+              const option = this.selectedOptions[0];
+              const form = this.form;
+              form.querySelector('[name=mb_album_id]').value = option.dataset.mbAlbumId || '';
+              form.querySelector('[name=album]').value = option.dataset.album || '';
+              form.querySelector('[name=album_artist]').value = option.dataset.albumArtist || '';
+            "
+            class="min-h-11 w-full bg-black border border-[#2a2a2a] px-2 text-white">
+      <option value="">&mdash; select an album &mdash;</option>
+      {% for a in albums %}
+      <option value="{{ loop.index0 }}" data-mb-album-id="{{ a.mb_album_id or '' }}" data-album="{{ a.album or '' }}" data-album-artist="{{ a.album_artist or '' }}">
+        {{ a.album_artist or '?' }} — {{ a.album }}
+      </option>
+      {% endfor %}
+    </select>
+    <input type="hidden" name="mb_album_id" value="">
+    <input type="hidden" name="album" value="">
+    <input type="hidden" name="album_artist" value="">
+    <button class="min-h-11 px-3 border border-[#335533] text-[#c7f0c7] hover:bg-[#0f140f]">Link and sync</button>
+  </form>
+
+  <section class="space-y-3 border border-[#242424] p-3" aria-labelledby="identify-heading">
+    <h3 id="identify-heading" class="text-xs uppercase tracking-widest text-[#8a8a8a]">identify with MusicBrainz / AcoustID</h3>
+    <button type="button" hx-post="/library/tracks/{{ t.id }}/identify"
+            hx-target="#track-mb-results-{{ t.id }}" hx-swap="innerHTML"
+            class="min-h-11 px-3 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:border-[#3a3a3a]">
+      Identify with AcoustID
+    </button>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <label class="sr-only" for="mb-title-{{ t.id }}">MusicBrainz title search</label>
+      <input id="mb-title-{{ t.id }}" name="title" placeholder="Title" value="{{ t.title or '' }}"
+             class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white"
+             hx-get="/library/tracks/{{ t.id }}/mb-search" hx-target="#track-mb-results-{{ t.id }}"
+             hx-trigger="input changed delay:400ms" hx-include="#mb-artist-{{ t.id }},#mb-album-{{ t.id }}">
+      <label class="sr-only" for="mb-artist-{{ t.id }}">MusicBrainz artist search</label>
+      <input id="mb-artist-{{ t.id }}" name="artist" placeholder="Artist" value="{{ t.artist or '' }}"
+             class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+      <label class="sr-only" for="mb-album-{{ t.id }}">MusicBrainz album search</label>
+      <input id="mb-album-{{ t.id }}" name="album" placeholder="Album" value="{{ t.album or '' }}"
+             class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-white">
+    </div>
+    <div id="track-mb-results-{{ t.id }}"></div>
+    <form id="track-apply-form-{{ t.id }}" method="post" action="/library/tracks/{{ t.id }}/apply-match">
+      {{ context_fields() }}
+      <button class="min-h-11 px-3 border border-[#335533] text-[#c7f0c7] hover:bg-[#0f140f]">Apply selected match</button>
+    </form>
+  </section>
 </div>

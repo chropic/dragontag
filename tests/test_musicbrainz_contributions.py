@@ -1,5 +1,6 @@
 import json
 import types
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -76,12 +77,48 @@ def test_release_and_standalone_validation_and_seed_builders():
 
 def test_contribution_page_is_reason_gated_and_renders_both_modes(client):
     jid = job_id()
-    response = client.get(f"/review/{jid}/contribute", params={"mode": "release"})
+    response = client.get(
+        f"/review/{jid}/contribute",
+        params={"mode": "release", "page": 3, "page_size": 25, "reason": "no_match"},
+    )
     assert response.status_code == 200
     assert "Release drafts accept any number of media and tracks" in response.text
     assert "standalone recording" in response.text
+    assert (
+        f'href="/queue?view=review&amp;job_id={jid}&amp;page=3&amp;page_size=25&amp;reason=no_match"'
+        in response.text
+    )
+    assert (
+        f'action="/review/{jid}/contribution/preflight?mode=release&amp;page=3&amp;page_size=25&amp;reason=no_match"'
+        in response.text
+    )
+    workflow = [
+        "Draft", "Check for duplicates", "Review decisions", "Open MusicBrainz editor",
+        "Record result", "Verify", "Apply locally",
+    ]
+    assert [response.text.index(step) for step in workflow] == sorted(
+        response.text.index(step) for step in workflow
+    )
     wrong_reason = job_id(ReviewReason.low_score)
     assert client.get(f"/review/{wrong_reason}/contribute").status_code == 409
+
+
+def test_preflight_error_keeps_review_list_context(client):
+    jid = job_id()
+    response = client.post(
+        f"/review/{jid}/contribution/preflight?mode=release&page=3&page_size=25&reason=no_match",
+        data={"mode": "release", "draft_json": "{}"},
+    )
+
+    assert response.status_code == 303
+    target = urlsplit(response.headers["location"])
+    query = parse_qs(target.query)
+    assert target.path == f"/review/{jid}/contribute"
+    assert query["mode"] == ["release"]
+    assert query["page"] == ["3"]
+    assert query["page_size"] == ["25"]
+    assert query["reason"] == ["no_match"]
+    assert query["dt_level"] == ["error"]
 
 
 def _bad_country(draft):
@@ -126,6 +163,8 @@ def test_handoff_requires_explicit_duplicate_decisions(client):
     )
     assert response.status_code == 200
     assert "Official MusicBrainz editor" in response.text
+    assert "Open MusicBrainz editor" in response.text
+    assert "Record result" in response.text
     with session() as s:
         assert s.get(MusicBrainzContribution, cid).status == "handoff"
 
@@ -140,6 +179,8 @@ def test_return_get_is_non_mutating_and_result_post_is_pending(client):
         "job_id": jid, "contribution_id": cid, "release_mbid": release_id,
     })
     assert response.status_code == 200
+    assert "Record result" in response.text
+    assert "Verify" in response.text
     with session() as s:
         assert s.get(MusicBrainzContribution, cid).status == "handoff"
     response = client.post(
@@ -276,3 +317,30 @@ def test_failed_refresh_never_resolves_or_mutates_job(client, monkeypatch):
     with session() as s:
         assert s.get(Job, jid).status == JobStatus.needs_review
         assert s.get(MusicBrainzContribution, cid).status == "refresh_error"
+
+
+def test_contribution_history_and_audit_present_ordered_workflow(client):
+    jid = job_id()
+    with session() as s:
+        row = MusicBrainzContribution(
+            job_id=jid,
+            mode="release",
+            status="verified",
+            draft_snapshot_json=mbc.validate_release_draft(release_draft()),
+        )
+        s.add(row)
+        s.commit()
+        s.refresh(row)
+        contribution_id = row.id
+
+    workflow = [
+        "Draft", "Check for duplicates", "Review decisions", "Open MusicBrainz editor",
+        "Record result", "Verify", "Apply locally",
+    ]
+    for response in (
+        client.get("/musicbrainz/contributions"),
+        client.get(f"/musicbrainz/contributions/{contribution_id}"),
+    ):
+        assert response.status_code == 200
+        positions = [response.text.index(step) for step in workflow]
+        assert positions == sorted(positions)

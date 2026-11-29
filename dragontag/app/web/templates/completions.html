@@ -1,104 +1,82 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Completions{% endblock %}
+{% block title %}dragontag | Library Health{% endblock %}
 {% block content %}
-<div class="flex items-center justify-between mb-4">
-  <div class="flex items-center gap-2">
-    <span class="text-[#c7f0c7]">&#9656;</span>
-    <h2 class="font-bold text-lg">completions</h2>
-    <span class="text-[#5a5a5a] text-xs">library health — gaps &amp; duplicates</span>
-  </div>
-</div>
-
-<p class="text-xs text-[#8a8a8a] mb-4 max-w-3xl">
-  What's missing or doubled in your library. Lyrics, untagged, duplicates and tag
-  problems are live from the index; missing tracks, covers and genres are snapshots —
-  use the refresh buttons to re-check. Nothing on this page ever moves or deletes files.
-</p>
-
-{# ── Summary tiles ─────────────────────────────────────────────────────── #}
-<div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-6 text-xs">
-  <a href="#no-lyrics" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-3 pb-3 hover:border-[#3a3a3a]">
-    <span class="dt-label">lyrics</span>
-    <div class="text-lg text-[#e6e6e6]">{{ counts.lyrics_pct }}%</div>
-    <div class="dt-meter mt-1"><span style="width: {{ counts.lyrics_pct }}%"></span></div>
-    <div class="text-[#8a8a8a] mt-1">{{ counts.no_lyrics }} without</div>
-  </a>
-  <a href="#untagged" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-3 pb-3 hover:border-[#3a3a3a]">
-    <span class="dt-label">tagged</span>
-    <div class="text-lg text-[#e6e6e6]">{{ counts.tagged_pct }}%</div>
-    <div class="dt-meter mt-1"><span style="width: {{ counts.tagged_pct }}%"></span></div>
-    <div class="text-[#8a8a8a] mt-1">{{ counts.untagged }} untagged</div>
-  </a>
-  <a href="#covers" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-3 pb-3 hover:border-[#3a3a3a]">
-    <span class="dt-label">covers</span>
-    <div class="text-lg text-[#e6e6e6]">{{ counts.covers_pct }}%</div>
-    <div class="dt-meter mt-1"><span style="width: {{ counts.covers_pct }}%"></span></div>
-    <div class="text-[#8a8a8a] mt-1">{{ counts.missing_cover }} without</div>
-  </a>
-  <a href="#genres" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-3 pb-3 hover:border-[#3a3a3a]">
-    <span class="dt-label">genres</span>
-    <div class="text-lg text-[#e6e6e6]">{{ counts.genres_pct }}%</div>
-    <div class="dt-meter mt-1"><span style="width: {{ counts.genres_pct }}%"></span></div>
-    <div class="text-[#8a8a8a] mt-1">{{ counts.missing_genre }} without</div>
-  </a>
-  <a href="#missing-tracks" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-3 pb-3 hover:border-[#3a3a3a]">
-    <span class="dt-label">incomplete</span>
-    <div class="text-lg {% if counts.incomplete %}text-[#f2e5b5]{% else %}text-[#e6e6e6]{% endif %}">{{ counts.incomplete }}</div>
-    <div class="text-[#8a8a8a] mt-1">albums missing tracks</div>
-  </a>
-  <a href="#duplicates" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-3 pb-3 hover:border-[#3a3a3a]">
-    <span class="dt-label">duplicates</span>
-    <div class="text-lg {% if counts.dup_groups %}text-[#f2e5b5]{% else %}text-[#e6e6e6]{% endif %}">{{ counts.dup_groups }}</div>
-    <div class="text-[#8a8a8a] mt-1">groups · {{ counts.dup_files }} file(s)</div>
-  </a>
-</div>
-
-{# ── Snapshot refresh controls ─────────────────────────────────────────── #}
-<div class="flex gap-2 mb-6 flex-wrap text-xs items-center">
-  <span class="text-[#5a5a5a] uppercase tracking-widest mr-1">refresh snapshots</span>
-  {% for f in folders %}
-  <form method="post" action="/library/find-missing-tracks" class="inline">
-    <input type="hidden" name="folder_id" value="{{ f.id }}">
-    <button class="px-3 py-1.5 border border-[#2a2a2a] text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]"
-            title="Re-check album completeness against MusicBrainz (network).">
-      missing tracks: {{ f.label or f.path }}
-    </button>
-  </form>
-  <form method="post" action="/library/scan-health" class="inline">
-    <input type="hidden" name="folder_id" value="{{ f.id }}">
-    <button class="px-3 py-1.5 border border-[#2a2a2a] text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]"
-            title="Re-scan files for missing genres and cover art (reads every file; read-only).">
-      covers/genres: {{ f.label or f.path }}
-    </button>
-  </form>
-  {% endfor %}
-</div>
-
-{# ── Sections: lazy-loaded fragments ───────────────────────────────────── #}
-{% set section_labels = {
-  "missing-tracks": "incomplete albums (missing tracks)",
-  "duplicates": "duplicates",
-  "no-lyrics": "songs without lyrics",
-  "covers": "missing cover art",
-  "genres": "missing genres",
-  "untagged": "untagged files",
-  "tag-problems": "tag problems",
+{% set active_section = section if section in sections else sections[0] %}
+{% set report_labels = {
+  "missing-tracks": "Missing tracks",
+  "duplicates": "Duplicates",
+  "no-lyrics": "No lyrics",
+  "covers": "Missing cover art",
+  "genres": "Missing genres",
+  "untagged": "Untagged files",
+  "tag-problems": "Tag problems"
 } %}
-<div class="space-y-4">
-  {% for name in sections %}
-  <div id="{{ name }}" class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4">
-    <span class="dt-label">{{ section_labels[name] }}</span>
-    <div id="sec-{{ name }}" hx-get="/completions/section/{{ name }}" hx-trigger="revealed" hx-swap="innerHTML">
-      <div class="text-xs text-[#5a5a5a] py-3">loading<span class="dt-cursor"></span></div>
-    </div>
+{% set report_counts = {
+  "missing-tracks": counts.incomplete,
+  "duplicates": counts.dup_groups,
+  "no-lyrics": counts.no_lyrics,
+  "covers": counts.missing_cover,
+  "genres": counts.missing_genre,
+  "untagged": counts.untagged,
+  "tag-problems": counts.tag_problems
+} %}
+
+<header class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <div>
+    <h1 class="font-bold text-lg">library health</h1>
+    <p class="text-xs text-[#8a8a8a]">{{ counts.total }} indexed track{% if counts.total != 1 %}s{% endif %} · reports never move or delete files</p>
   </div>
+  <a href="/library" class="text-xs text-[#cfcfcf] hover:text-white">Browse tracks</a>
+</header>
+
+<nav aria-label="Library health reports" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 mb-5">
+  {% for name in sections %}
+  <a href="/completions?section={{ name }}&amp;page=1&amp;page_size={{ page_size }}"
+     {% if name == active_section %}aria-current="page"{% endif %}
+     class="flex min-h-11 items-center justify-between gap-3 border px-3 py-2 {% if name == active_section %}border-[#c7f0c7] text-[#c7f0c7]{% else %}border-[#242424] text-[#cfcfcf] hover:border-[#3a3a3a]{% endif %}">
+    <span class="text-sm">{{ report_labels[name] }}</span>
+    <span class="text-xs text-[#8a8a8a]">{{ report_counts[name] }}</span>
+  </a>
   {% endfor %}
-</div>
+</nav>
 
-{% endblock %}
+<section class="border border-[#242424] bg-[#0a0a0a] p-4" aria-labelledby="active-report-title">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h2 id="active-report-title" class="font-bold text-sm">{{ report_labels[active_section] }}</h2>
+      {% if active_section in ("missing-tracks", "covers", "genres") %}
+      <p class="mt-1 text-xs text-[#8a8a8a]">
+        {% if active_section == "missing-tracks" %}Snapshot report. Refresh checks albums against MusicBrainz.{% else %}Snapshot report. Refresh scans tags and cover files; it does not change them.{% endif %}
+      </p>
+      {% else %}
+      <p class="mt-1 text-xs text-[#8a8a8a]">Live report from the current library index.</p>
+      {% endif %}
+    </div>
+    {% if active_section in ("missing-tracks", "covers", "genres") and folders %}
+    <div class="flex flex-wrap gap-2" aria-label="Refresh this report">
+      {% for f in folders %}
+        {% if active_section == "missing-tracks" %}
+        <form method="post" action="/library/find-missing-tracks">
+          <input type="hidden" name="folder_id" value="{{ f.id }}">
+          <input type="hidden" name="section" value="{{ active_section }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <button class="min-h-11 px-3 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white">Refresh {{ f.label or f.path }}</button>
+        </form>
+        {% else %}
+        <form method="post" action="/library/scan-health">
+          <input type="hidden" name="folder_id" value="{{ f.id }}">
+          <input type="hidden" name="section" value="{{ active_section }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <button class="min-h-11 px-3 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white">Refresh {{ f.label or f.path }}</button>
+        </form>
+        {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
 
-{% block statusbar %}
-  <span class="dt-key"><b>g</b> go to</span>
-  <span class="dt-key"><b>?</b> help</span>
-  <span class="dt-status-note">{{ counts.total }} track(s) indexed</span>
+  <div id="sec-{{ active_section }}" class="mt-4">{{ report_html | safe }}</div>
+</section>
 {% endblock %}

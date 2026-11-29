@@ -15,7 +15,7 @@
       <li class="flex items-center gap-2">
         <span class="flex-1 truncate" title="{{ t.path }}">{{ t.path }}</span>
         <span class="text-[#5a5a5a]">{{ "%d:%02d"|format((t.duration or 0)//60, (t.duration or 0)%60) }}</span>
-        <a href="/library?q={{ (t.title or '') | urlencode }}" class="text-[#cfcfcf] hover:underline shrink-0">library</a>
+        <a href="/library?folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or '') | urlencode }}" class="min-h-11 inline-flex items-center text-[#cfcfcf] hover:underline shrink-0">Open track</a>
       </li>
       {% endfor %}
     </ul>

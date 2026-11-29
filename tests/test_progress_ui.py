@@ -24,11 +24,11 @@ def test_progress_running_job_has_a_nonblank_label():
     assert payload["stoppable"] is True
 
 
-def test_progress_template_resets_hidden_state_and_settings_clear_it():
+def test_progress_template_resets_hidden_state_and_stays_in_flow():
     root = Path(__file__).parents[1]
     base = (root / "dragontag/app/web/templates/base.html").read_text(encoding="utf-8")
-    settings = (root / "dragontag/app/web/templates/settings.html").read_text(encoding="utf-8")
 
     assert "if (!this.active)" in base
-    assert "d.label || 'Working…'" in base
-    assert 'style="top: 5.5rem"' in settings
+    assert "d.label || 'Background task'" in base
+    assert ".dt-progress {" in base
+    assert 'style="top: 5.5rem"' not in base

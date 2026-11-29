@@ -2,100 +2,87 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>dragontag | Setup</title>
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <!-- Self-hosted stylesheet (no CDN) so first-run setup loads on an
-       air-gapped / network-restricted box. -->
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>dragontag | First-run setup</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/fonts/fonts.css">
   <link rel="stylesheet" href="/static/app.css">
   <style>
-    body::before {
-      content: '';
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 9999;
-      background: linear-gradient(180deg,rgba(255,255,255,.03) 0,rgba(255,255,255,.03) 1px,transparent 1px,transparent 3px);
-      background-size: 100% 3px;
+    :root {
+      color-scheme: dark;
+      --canvas: #0B0D0B;
+      --surface: #151915;
+      --text: #E8EEE8;
+      --muted: #A6B0A6;
+      --boundary: #657065;
+      --accent: #C7F0C7;
     }
-    input:focus, textarea:focus, select:focus {
-      outline: none;
-      box-shadow: 0 0 0 1px #c7f0c7, inset 0 0 0 1px rgba(199,240,199,0.1);
-    }
+    body { background: var(--canvas); color: var(--text); }
+    input, button { min-height: 2.75rem; font: inherit; font-size: 1rem; }
+    input { border: 1px solid var(--boundary); background: var(--canvas); color: var(--text); }
+    input::placeholder { color: var(--muted); opacity: 1; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   </style>
 </head>
-<body class="bg-black text-white font-mono min-h-screen flex items-center justify-center p-6">
-  <div class="w-full max-w-md space-y-6">
-
-    <div class="flex items-center gap-2.5">
-      <span class="text-[#c7f0c7] text-xl" style="text-shadow:0 0 12px rgba(199,240,199,.7)">&#9608;</span>
-      <div>
-        <h1 class="font-bold text-xl tracking-tight">dragontag</h1>
-        <p class="text-[#5a5a5a] text-xs tracking-widest">FIRST-RUN SETUP &middot; configure credentials</p>
-      </div>
-    </div>
+<body class="min-h-screen bg-black p-4 font-mono text-white">
+  <main class="mx-auto w-full max-w-xl space-y-5">
+    <header class="space-y-1">
+      <h1 class="text-xl font-bold"><span class="text-[#C7F0C7]">█</span> dragontag</h1>
+      <p class="text-base text-[#A6B0A6]">First-run setup · create credentials</p>
+    </header>
 
     {% if error %}
-    <div class="border border-[#ffb4b4] bg-[#ffb4b4]/10 p-3 text-[#ffb4b4] text-sm">{{ error }}</div>
+    <p role="alert" aria-live="assertive" class="border border-[#FFB4B4] bg-[#151915] p-3 text-base text-[#FFB4B4]">{{ error }}</p>
     {% endif %}
 
     <form method="post" action="/setup" class="space-y-5">
-
-      <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-        <span class="absolute left-3 -top-[7px] bg-black px-[7px] text-[10px] uppercase tracking-[0.2em] text-[#8a8a8a]">Credentials</span>
+      <section class="space-y-4 border border-[#657065] bg-[#151915] p-4">
+        <h2 class="text-base font-semibold">Credentials</h2>
         <div>
-          <label class="block text-xs text-[#8a8a8a] mb-1">
-            Username
-            <span class="ml-1 text-[#4a4a4a]">(set via <code>DRAGONTAG_USERNAME</code> env var)</span>
-          </label>
-          <div class="p-2 bg-black border border-[#2a2a2a] text-[#8a8a8a] text-sm select-none">
-            {{ username }}
-          </div>
+          <label for="username" class="block text-base">Username <span class="text-[#A6B0A6]">(from DRAGONTAG_USERNAME)</span></label>
+          <input id="username" name="username" type="text" value="{{ username }}" autocomplete="username" readonly
+                 class="mt-1 w-full px-3">
         </div>
         <div>
-          <label class="block text-xs text-[#8a8a8a] mb-1" for="password">Password</label>
+          <label for="password" class="block text-base">Password</label>
           <input id="password" name="password" type="password" required autocomplete="new-password"
-                 class="w-full p-2 bg-black border border-[#2a2a2a] text-white placeholder-[#3a3a3a] text-sm focus:outline-none"
-                 placeholder="choose a strong password">
+                 placeholder="Choose a strong password" class="mt-1 w-full px-3">
         </div>
         <div>
-          <label class="block text-xs text-[#8a8a8a] mb-1" for="password_confirm">Confirm password</label>
+          <label for="password_confirm" class="block text-base">Confirm password</label>
           <input id="password_confirm" name="password_confirm" type="password" required autocomplete="new-password"
-                 class="w-full p-2 bg-black border border-[#2a2a2a] text-white placeholder-[#3a3a3a] text-sm focus:outline-none"
-                 placeholder="repeat password">
+                 placeholder="Enter the password again" class="mt-1 w-full px-3">
         </div>
-      </div>
+      </section>
 
-      <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-        <span class="absolute left-3 -top-[7px] bg-black px-[7px] text-[10px] uppercase tracking-[0.2em] text-[#8a8a8a]">AcoustID <span class="text-[#4a4a4a] normal-case tracking-normal">optional</span></span>
-        <p class="text-xs text-[#8a8a8a]">
-          Enables audio fingerprint fallback when MusicBrainz text search finds nothing.
-          Get a free key at <span class="text-[#cfcfcf]">acoustid.org/login</span>.
+      <section class="space-y-3 border border-[#657065] bg-[#151915] p-4">
+        <h2 class="text-base font-semibold">AcoustID <span class="text-[#A6B0A6]">(optional)</span></h2>
+        <p class="text-base leading-relaxed text-[#A6B0A6]">
+          Enables audio fingerprint fallback when MusicBrainz text search finds no match.
+          A free API key is available at <span class="text-[#E8EEE8]">acoustid.org/login</span>.
         </p>
         <div>
-          <label class="block text-xs text-[#8a8a8a] mb-1" for="acoustid_key">API key</label>
-          <input id="acoustid_key" name="acoustid_key" type="text" autocomplete="off"
-                 class="w-full p-2 bg-black border border-[#2a2a2a] text-white placeholder-[#3a3a3a] focus:outline-none"
-                 placeholder="leave blank to skip">
+          <label for="acoustid_key" class="block text-base">AcoustID API key</label>
+          <input id="acoustid_key" name="acoustid_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+                 placeholder="Leave blank to skip" class="mt-1 w-full px-3">
         </div>
-      </div>
+      </section>
 
-      <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-1 text-xs text-[#8a8a8a]">
-        <span class="absolute left-3 -top-[7px] bg-black px-[7px] text-[10px] uppercase tracking-[0.2em] text-[#8a8a8a]">Volumes</span>
-        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-          <span class="text-[#c7f0c7]">/library</span><span>destination for tagged files</span>
-          <span class="text-[#c7f0c7]">/drop</span><span>watched ingest folder</span>
-          <span class="text-[#c7f0c7]">/config</span><span>database, settings, this password hash</span>
-        </div>
-        <p class="pt-2">Paths are set by Docker volume mounts — edit <span class="text-[#cfcfcf]">docker-compose.yml</span> to change them. More library folders can be added later from the Library page.</p>
-      </div>
+      <section class="space-y-3 border border-[#657065] bg-[#151915] p-4">
+        <h2 class="text-base font-semibold">Docker volumes</h2>
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-base">
+          <dt class="text-[#C7F0C7]">/library</dt><dd>Destination for tagged files</dd>
+          <dt class="text-[#C7F0C7]">/drop</dt><dd>Watched folder for incoming audio</dd>
+          <dt class="text-[#C7F0C7]">/config</dt><dd>Database, settings, and password hash</dd>
+        </dl>
+        <p class="text-base leading-relaxed text-[#A6B0A6]">
+          Docker volume mounts choose these paths. Edit <code class="text-[#E8EEE8]">docker-compose.yml</code> to change them;
+          add more library folders later in Settings.
+        </p>
+      </section>
 
-      <button type="submit"
-              class="w-full p-2.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] text-sm hover:bg-[#0f140f] transition-colors">
-        [ save &amp; continue to login &#9656; ]
-      </button>
-
+      <button type="submit" class="w-full border border-[#657065] bg-[#151915] px-4 text-base hover:bg-[#242a24]">Save credentials and continue to sign in</button>
     </form>
-  </div>
+  </main>
 </body>
 </html>

@@ -1,12 +1,37 @@
 {% extends "base.html" %}
 {% block title %}MusicBrainz contribution â€” dragontag{% endblock %}
 {% block content %}
+{% if not contribution %}
+  {% set workflow_step = 1 %}
+{% elif contribution.status in ['preflight', 'preflight_error', 'preflight_cancelled'] %}
+  {% set workflow_step = 2 %}
+{% elif contribution.status == 'draft' %}
+  {% set workflow_step = 3 %}
+{% elif contribution.status == 'handoff' %}
+  {% set workflow_step = 5 %}
+{% elif contribution.status in ['submitted', 'ambiguous', 'refresh_error', 'refresh_cancelled'] %}
+  {% set workflow_step = 6 %}
+{% elif contribution.status == 'verified' or contribution.status in ['apply_failed', 'apply_blocked'] %}
+  {% set workflow_step = 7 %}
+{% elif contribution.status == 'applied' %}
+  {% set workflow_step = 8 %}
+{% else %}
+  {% set workflow_step = 1 %}
+{% endif %}
 <div class="max-w-5xl mx-auto">
   <div class="flex items-center gap-3 mb-5">
-    <a href="/queue" class="text-[#8a8a8a] hover:text-white">&larr; queue</a>
+    <a href="/queue?view=review&amp;job_id={{ job.id }}&amp;page={{ return_page|urlencode }}&amp;page_size={{ return_page_size|urlencode }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="text-[#8a8a8a] hover:text-white">&larr; review</a>
     <h2 class="font-bold text-lg">MusicBrainz contribution</h2>
     <span class="text-xs px-2 py-0.5 border border-[#4a4326] text-[#f2e5b5]">{{ mode }}</span>
   </div>
+
+  <ol aria-label="MusicBrainz contribution steps" class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-4 gap-1 mb-4 text-[10px]">
+    {% for step in ['Draft', 'Check for duplicates', 'Review decisions', 'Open MusicBrainz editor', 'Record result', 'Verify', 'Apply locally'] %}
+    <li {% if loop.index == workflow_step %}aria-current="step"{% endif %} class="border border-[#242424] p-2 {% if loop.index < workflow_step %}text-[#c7f0c7]{% elif loop.index == workflow_step %}border-[#4a4326] text-[#f2e5b5]{% else %}text-[#5a5a5a]{% endif %}">
+      <span class="block text-[#5a5a5a]">{{ loop.index }}.</span>{{ step }}
+    </li>
+    {% endfor %}
+  </ol>
 
   <div class="border border-[#242424] bg-[#0a0a0a] p-4 mb-4 text-sm">
     <div class="text-white font-medium">{{ job.original_name }}</div>
@@ -15,8 +40,8 @@
   </div>
 
   <div class="flex gap-2 mb-4">
-    <a href="/review/{{ job.id }}/contribute?mode=release" class="px-3 py-1 border {% if mode == 'release' %}border-[#c7f0c7] text-[#c7f0c7]{% else %}border-[#2a2a2a] text-[#8a8a8a]{% endif %}">release</a>
-    <a href="/review/{{ job.id }}/contribute?mode=standalone" class="px-3 py-1 border {% if mode == 'standalone' %}border-[#c7f0c7] text-[#c7f0c7]{% else %}border-[#2a2a2a] text-[#8a8a8a]{% endif %}">standalone recording</a>
+    <a href="/review/{{ job.id }}/contribute?mode=release&amp;page={{ return_page|urlencode }}&amp;page_size={{ return_page_size|urlencode }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="px-3 py-1 border {% if mode == 'release' %}border-[#c7f0c7] text-[#c7f0c7]{% else %}border-[#2a2a2a] text-[#8a8a8a]{% endif %}">release</a>
+    <a href="/review/{{ job.id }}/contribute?mode=standalone&amp;page={{ return_page|urlencode }}&amp;page_size={{ return_page_size|urlencode }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="px-3 py-1 border {% if mode == 'standalone' %}border-[#c7f0c7] text-[#c7f0c7]{% else %}border-[#2a2a2a] text-[#8a8a8a]{% endif %}">standalone recording</a>
   </div>
 
   {% if contribution %}
@@ -31,7 +56,7 @@
   {% endif %}
 
   {% if not contribution or contribution.status in ['draft', 'preflight', 'preflight_error', 'preflight_cancelled'] %}
-  <form method="post" action="/review/{{ job.id }}/contribution/preflight" class="border border-[#242424] p-4 mb-4">
+  <form method="post" action="/review/{{ job.id }}/contribution/preflight?mode={{ mode|urlencode }}&amp;page={{ return_page }}&amp;page_size={{ return_page_size }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="border border-[#242424] p-4 mb-4">
     <input type="hidden" name="mode" value="{{ mode }}">
     <input type="hidden" name="contribution_id" value="{{ contribution.id if contribution else 0 }}">
     <label class="block text-xs text-[#8a8a8a] mb-2">Contribution draft JSON</label>
@@ -75,7 +100,7 @@
   {% endif %}
 
   {% if contribution and contribution.status == 'draft' %}
-  <form id="handoff-form" method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/handoff" class="border border-[#335533] p-4 mb-4">
+  <form id="handoff-form" method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/handoff?mode={{ mode|urlencode }}&amp;page={{ return_page }}&amp;page_size={{ return_page_size }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="border border-[#335533] p-4 mb-4">
     <input type="hidden" name="decisions_json" value="{}">
     <p class="text-sm text-[#cfcfcf]">Preview the immutable snapshot and every duplicate decision, then prepare the official MusicBrainz editor handoff.</p>
     <button class="mt-3 px-3 py-1.5 border border-[#335533] text-[#c7f0c7]">prepare editor handoff</button>
@@ -95,7 +120,7 @@
   {% endif %}
 
   {% if contribution and contribution.status in ['handoff', 'submitted', 'ambiguous', 'refresh_error', 'refresh_cancelled', 'verified', 'apply_failed', 'apply_blocked'] %}
-  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/result" class="border border-[#242424] p-4 mb-4 text-sm">
+  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/result?mode={{ mode|urlencode }}&amp;page={{ return_page }}&amp;page_size={{ return_page_size }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="border border-[#242424] p-4 mb-4 text-sm">
     <h3 class="font-bold mb-2">Record the editor result</h3>
     {% if contribution.mode == 'standalone' %}<p class="text-xs text-[#f2e5b5] mb-2">The standalone editor has no documented callback. Paste the resulting recording MBID after submission.</p>{% endif %}
     <div class="grid grid-cols-2 gap-2">
@@ -111,7 +136,7 @@
   {% endif %}
 
   {% if contribution and contribution.status in ['submitted', 'ambiguous', 'refresh_error', 'refresh_cancelled', 'verified'] %}
-  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/refresh" class="mb-4">
+  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/refresh?mode={{ mode|urlencode }}&amp;page={{ return_page }}&amp;page_size={{ return_page_size }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="mb-4">
     <button class="px-3 py-1.5 border border-[#2a2a2a] text-[#cfcfcf]">refresh from MusicBrainz</button>
     <span class="text-xs text-[#8a8a8a] ml-2">read-only; never writes or moves the audio file</span>
   </form>
@@ -131,7 +156,7 @@
   {% endif %}
 
   {% if contribution and contribution.status == 'verified' %}
-  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/apply" class="border border-[#335533] p-4 mb-4">
+  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/apply?mode={{ mode|urlencode }}&amp;page={{ return_page }}&amp;page_size={{ return_page_size }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="border border-[#335533] p-4 mb-4">
     <p class="text-sm text-[#cfcfcf]">Confirm only after comparing the normalized MusicBrainz preview above. This starts the normal atomic tag/write/move pipeline.</p>
     <button class="mt-3 px-3 py-1.5 border border-[#335533] text-[#c7f0c7]">confirm and apply locally</button>
   </form>

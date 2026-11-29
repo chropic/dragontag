@@ -1,214 +1,105 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Dashboard{% endblock %}
+{% block title %}dragontag | Overview{% endblock %}
 {% block content %}
 <section class="space-y-5">
-
-  <!-- ASCII boot banner. Sizing note: the art is 75 monospace columns and the
-       vendored fonts advance 0.6em per glyph, so the banner is 45em wide; the
-       inline clamp() keeps 45 × font-size within the viewport at every width,
-       which is why this <pre> needs no overflow scrolling. Pure ASCII/Latin-1
-       only — the vendored woff2 subsets don't cover block/box-drawing glyphs,
-       and a fallback-font glyph would break the column grid. -->
-  <div class="flex flex-col items-center select-none">
-    <pre class="text-[#5a5a5a] leading-none font-bold" style="font-size:clamp(5px, calc((100vw - 80px) / 45), 14px)">       .===========================&middot; &curren; &middot;===========================.
-
-<span class="text-[#c7f0c7]" style="text-shadow:0 0 9px rgba(199,240,199,.6), 0 0 26px rgba(199,240,199,.28)"> ____    ____    ______  ____    _____   __  __  ______  ______  ____
-/\  _`\ /\  _`\ /\  _  \/\  _`\ /\  __`\/\ \/\ \/\__  _\/\  _  \/\  _`\
-\ \ \/\ \ \ \L\ \ \ \L\ \ \ \L\_\ \ \/\ \ \ `\\ \/_/\ \/\ \ \L\ \ \ \L\_\
- \ \ \ \ \ \ ,  /\ \  __ \ \ \L_L\ \ \ \ \ \ , ` \ \ \ \ \ \  __ \ \ \L_L
-  \ \ \_\ \ \ \\ \\ \ \/\ \ \ \/, \ \ \_\ \ \ \`\ \ \ \ \ \ \ \/\ \ \ \/, \
-   \ \____/\ \_\ \_\ \_\ \_\ \____/\ \_____\ \_\ \_\ \ \_\ \ \_\ \_\ \____/
-    \/___/  \/_/\/ /\/_/\/_/\/___/  \/_____/\/_/\/_/  \/_/  \/_/\/_/\/___/</span>
-
-      `-------------------------------------------------------------'</pre>
-  </div>
-
-  <!-- Stats row -->
-  <div class="grid grid-cols-3 gap-4">
-    <div class="dt-panel pt-5 px-4 pb-4">
-      <span class="dt-label">tracks</span>
-      <p class="font-bold text-2xl text-white">{{ total_tracks }}</p>
-      <div class="dt-meter mt-2.5"><span style="width:100%"></span></div>
+  <header class="flex flex-wrap items-baseline justify-between gap-2">
+    <div>
+      <p class="dt-label">overview</p>
+      <h1 class="text-lg font-bold">Your music library</h1>
     </div>
-    <div class="dt-panel pt-5 px-4 pb-4">
-      <span class="dt-label">albums</span>
-      <p class="font-bold text-2xl text-[#e6e6e6]">{{ total_albums }}</p>
-      <div class="dt-meter mt-2.5"><span style="width:58%;background:#6a6a6a"></span></div>
-    </div>
-    <div class="dt-panel pt-5 px-4 pb-4">
-      <span class="dt-label">artists</span>
-      <p class="font-bold text-2xl text-[#e6e6e6]">{{ total_artists }}</p>
-      <div class="dt-meter mt-2.5"><span style="width:34%;background:#6a6a6a"></span></div>
-    </div>
-  </div>
+    <a href="/import" class="text-sm text-[#c7f0c7] hover:underline">[ import music ]</a>
+  </header>
 
-  <!-- Ingest (focused) + Library composition -->
-  <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+  <section class="dt-panel dt-panel-focus px-4 py-4" aria-labelledby="find-track-heading">
+    <h2 id="find-track-heading" class="dt-label">find a track</h2>
+    <p class="mb-3 text-xs text-[#8a8a8a]">Searches the default library folder. Choose another folder from Tracks.</p>
+    <form method="get" action="/library" class="flex flex-wrap gap-2">
+      <label class="sr-only" for="overview-track-query">Track, artist, or album</label>
+      <input id="overview-track-query" type="search" name="q" data-dt-search placeholder="Track, artist, or album"
+             class="min-w-0 flex-1 bg-black border border-[#2a2a2a] px-3 py-2 text-sm text-white">
+      <button class="min-h-11 border border-[#335533] px-4 text-sm text-[#c7f0c7] hover:border-[#c7f0c7]">Search tracks</button>
+    </form>
+  </section>
 
-    <!-- Ingest -->
-    <div class="dt-panel dt-panel-focus pt-5 px-4 pb-4 md:col-span-3">
-      <span class="dt-label">ingest &#9656; tag audio</span>
-      <div class="grid grid-cols-1 gap-4 md:grid-cols-2 mt-1">
-        <!-- File upload -->
-        <div>
-          <p class="text-[11px] text-[#6a6a6a] mb-2">drop individual files</p>
-          <form id="upload-form" action="/upload" method="post" enctype="multipart/form-data"
-                hx-post="/upload" hx-encoding="multipart/form-data" hx-swap="none" class="space-y-2">
-            <div id="upload-zone" class="border border-dashed border-[#3a4a3a] bg-[#070907] transition-colors">
-              <button type="button" onclick="document.getElementById('file-input').click()"
-                      aria-describedby="upload-file-types"
-                      class="w-full p-5 text-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]">
-                <span class="block text-xl text-[#c7f0c7] mb-1.5" style="text-shadow:0 0 12px rgba(199,240,199,.4)">&#9660;</span>
-                <span class="block text-xs text-[#cfcfcf]">choose audio files or drop them here</span>
-                <span id="upload-file-types" class="block text-[11px] text-[#8a8a8a] mt-1.5 tracking-wider">FLAC &middot; MP3 &middot; WAV &middot; M4A</span>
-              </button>
-              <input id="file-input" type="file" name="files" multiple class="hidden"
-                     aria-label="Choose audio files to upload"
-                     onchange="this.closest('form').requestSubmit()" />
-            </div>
-            <button class="w-full px-4 py-2 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] text-xs hover:bg-[#0f140f]">[ upload &amp; queue ]</button>
-          </form>
-        </div>
-        <!-- Folder tagger -->
-        <div>
-          <p class="text-[11px] text-[#6a6a6a] mb-2">or tag a folder on the server</p>
-          <form action="/library/bulk-retag" method="post"
-                hx-post="/library/bulk-retag" hx-swap="none" class="space-y-2">
-            <div class="border border-[#2a2a2a] bg-black px-3 py-2.5 text-xs text-[#cfcfcf] flex items-center gap-1">
-              <span class="text-[#5a5a5a]">~$</span>
-              <span class="text-white">tag</span>
-              <input id="source-path-input" type="text" name="source_path" placeholder="/music/incoming"
-                     class="flex-1 bg-transparent border-0 p-0 text-xs font-mono text-white placeholder-[#3a3a3a] focus:outline-none" style="box-shadow:none" />
-              <button type="button" onclick="document.getElementById('source-path-input').value=''"
-                       class="text-[#5a5a5a] hover:text-white" title="Clear folder path">&times;</button>
-            </div>
-            <label class="block text-xs text-[#8a8a8a]" for="dashboard-retag-mode">Run mode</label>
-            <select id="dashboard-retag-mode" name="dry_run_mode"
-                    class="w-full bg-black border border-[#2a2a2a] text-white px-2 py-1.5 text-xs">
-              <option value="default">Use default ({{ 'preview only' if dry_run_default else 'write changes' }})</option>
-              <option value="preview">Preview only — do not write or move files</option>
-              <option value="write">Write tags and move files</option>
-            </select>
-            <button class="w-full px-4 py-2 border border-[#2a2a2a] bg-[#0c0c0c] text-[#cfcfcf] text-xs hover:border-[#3a3a3a]">[ full library re-tag ]</button>
-          </form>
-        </div>
-      </div>
+  <section class="dt-panel px-4 py-4" aria-labelledby="library-tools-heading">
+    <h2 id="library-tools-heading" class="dt-label">library health &amp; tools</h2>
+    <div class="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      <a href="/completions" class="text-[#cfcfcf] hover:text-white hover:underline">Library Health</a>
+      <a href="/library/tools" class="text-[#cfcfcf] hover:text-white hover:underline">Library Tools</a>
+      <a href="/library/folders" class="text-[#cfcfcf] hover:text-white hover:underline">Manage library folders</a>
     </div>
+  </section>
 
-    <!-- Library composition -->
-    <div class="dt-panel pt-5 px-4 pb-4 md:col-span-2">
-      <span class="dt-label">library</span>
-      <div class="grid grid-cols-3 gap-3">
-        <div>
-          <p class="text-[10px] text-[#8a8a8a] uppercase tracking-widest mb-1">explicit</p>
-          <p class="font-bold text-xl text-[#ffb4b4]">{{ stats.explicit_count }}</p>
-        </div>
-        <div>
-          <p class="text-[10px] text-[#8a8a8a] uppercase tracking-widest mb-1">lyrics</p>
-          <p class="font-bold text-xl text-[#c7f0c7]">{{ stats.lyrics_count }}</p>
-        </div>
-        <div>
-          <p class="text-[10px] text-[#8a8a8a] uppercase tracking-widest mb-1">avg len</p>
-          <p class="font-bold text-xl text-[#e6e6e6]">{{ stats.avg_duration }}</p>
-        </div>
-      </div>
-      <div class="mt-4">
-        <p class="text-[10px] text-[#8a8a8a] uppercase tracking-widest mb-2">top artists</p>
-        {% if stats.top_artists %}
-          <ul class="text-xs space-y-1.5">
-            {% for name, count in stats.top_artists %}
-            <li class="flex justify-between items-center border-b border-[#141414] pb-1">
-              <span class="text-[#cfcfcf] truncate">{{ name }}</span>
-              <span class="text-[#8a8a8a] ml-2">{{ count }}</span>
-            </li>
-            {% endfor %}
-          </ul>
-        {% else %}
-          <p class="text-[#8a8a8a] text-xs">No data yet.</p>
-        {% endif %}
-      </div>
+  <section class="dt-panel px-4 py-4" aria-labelledby="attention-heading">
+    <h2 id="attention-heading" class="dt-label">needs attention</h2>
+    <div class="mt-2 grid gap-3 text-sm sm:grid-cols-2">
+      <a href="/queue?view=review" class="flex min-h-11 items-center justify-between border border-[#4a4326] px-3 text-[#f2e5b5] hover:border-[#f2e5b5]">
+        <span>Needs review</span><span>{{ review_count }}</span>
+      </a>
+      <a href="/queue?filter=failed" class="flex min-h-11 items-center justify-between border border-[#5a3a3a] px-3 text-[#ffb4b4] hover:border-[#ffb4b4]">
+        <span>Failed jobs</span><span>{{ failed_count }}</span>
+      </a>
     </div>
-  </div>
+    {% if current_task %}
+    <p class="mt-3 text-xs text-[#8a8a8a]">
+      Current task:
+      <a href="/jobs/{{ current_task.id }}" class="text-[#cfcfcf] hover:text-white hover:underline">{{ current_task.original_name }}</a>
+      <span>({{ current_task.status.value | replace('_', ' ') }})</span>
+    </p>
+    {% else %}
+    <p class="mt-3 text-xs text-[#8a8a8a]">No task is running.</p>
+    {% endif %}
 
-  <!-- Recent jobs -->
-  <div class="dt-panel pt-5 px-4 pb-3">
-    <span class="dt-label">recent jobs</span>
-    <span class="dt-label-r">{{ total_jobs }} total &middot; <a href="/queue" class="text-[#cfcfcf] hover:text-white">[j] open</a></span>
+    {% if folders_count == 0 %}
+    <p class="mt-4 border-t border-[#242424] pt-3 text-sm text-[#cfcfcf]">
+      No library folder is configured.
+      <a href="/library/folders" class="text-[#c7f0c7] hover:underline">Add a library folder</a>
+    </p>
+    {% elif total_tracks == 0 %}
+    <p class="mt-4 border-t border-[#242424] pt-3 text-sm text-[#cfcfcf]">
+      Your configured library is empty.
+      <a href="/library" class="text-[#c7f0c7] hover:underline">Scan library</a>
+      <span class="text-xs text-[#8a8a8a]">— choose the folder and start a scan from Tracks.</span>
+    </p>
+    {% endif %}
+  </section>
+
+  <section class="dt-panel px-4 py-4" aria-labelledby="recent-jobs-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="recent-jobs-heading" class="dt-label">recent jobs</h2>
+      <span class="text-xs text-[#8a8a8a]">{{ total_jobs }} job records · <a href="/queue" class="text-[#cfcfcf] hover:underline">Activity</a></span>
+    </div>
     {% if jobs %}
-    <div class="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_100px_120px] gap-3 text-[10px] uppercase tracking-widest text-[#5a5a5a] pb-2 border-b border-[#1f1f1f]">
-      <span>file</span><span>status</span><span class="hidden sm:block text-right">updated</span>
-    </div>
-    <ul class="text-xs">
+    <ul class="mt-2 divide-y divide-[#242424] text-sm">
       {% for j in jobs %}
-      <li class="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_100px_120px] gap-3 items-center py-1.5 border-b border-[#141414] last:border-0">
-        <a class="min-w-0 text-[#cfcfcf] hover:text-white hover:underline truncate" href="/jobs/{{ j.id }}">{{ j.original_name }}</a>
-        <span class="
+      <li class="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+        <a href="/jobs/{{ j.id }}" class="min-w-0 flex-1 truncate text-[#cfcfcf] hover:text-white hover:underline">{{ j.original_name }}</a>
+        <span class="shrink-0 text-xs
           {% if j.status.value == 'done' %}text-[#c7f0c7]
           {% elif j.status.value == 'error' %}text-[#ffb4b4]
           {% elif j.status.value == 'needs_review' %}text-[#f2e5b5]
-          {% elif j.status.value == 'skipped' %}text-[#5a5a5a]
           {% else %}text-[#8a8a8a]{% endif %}">
-          {%- if j.status.value == 'done' %}&#9679; done
-          {%- elif j.status.value == 'error' %}&#10005; error
-          {%- elif j.status.value == 'needs_review' %}&#9650; review
-          {%- elif j.status.value == 'skipped' %}&middot; skipped
-          {%- else %}&#9727; {{ j.status.value }}{% endif -%}
+          {{ j.status.value | replace('_', ' ') }}
         </span>
-        <span class="hidden sm:block text-[#8a8a8a] text-right whitespace-nowrap">{{ format_local(j.updated_at) }}</span>
+        <time class="w-full text-right text-xs text-[#8a8a8a] sm:w-auto">{{ format_local(j.updated_at) }}</time>
       </li>
       {% endfor %}
     </ul>
     {% else %}
-    <p class="text-[#8a8a8a] text-xs">No jobs yet.</p>
+    <p class="mt-2 text-sm text-[#8a8a8a]">No jobs yet. <a href="/import" class="text-[#cfcfcf] hover:underline">Import music</a> to get started.</p>
     {% endif %}
-  </div>
+  </section>
 
+  <section class="dt-panel px-4 py-4" aria-labelledby="library-stats-heading">
+    <h2 id="library-stats-heading" class="dt-label">library statistics</h2>
+    <dl class="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+      <div><dt class="text-xs text-[#8a8a8a]">tracks</dt><dd class="text-xl font-bold text-white">{{ total_tracks }}</dd></div>
+      <div><dt class="text-xs text-[#8a8a8a]">albums</dt><dd class="text-xl font-bold text-white">{{ total_albums }}</dd></div>
+      <div><dt class="text-xs text-[#8a8a8a]">artists</dt><dd class="text-xl font-bold text-white">{{ total_artists }}</dd></div>
+      <div><dt class="text-xs text-[#8a8a8a]">explicit</dt><dd class="text-xl font-bold text-white">{{ stats.explicit_count }}</dd></div>
+      <div><dt class="text-xs text-[#8a8a8a]">with lyrics</dt><dd class="text-xl font-bold text-white">{{ stats.lyrics_count }}</dd></div>
+      <div><dt class="text-xs text-[#8a8a8a]">average length</dt><dd class="text-xl font-bold text-white">{{ stats.avg_duration }}</dd></div>
+    </dl>
+  </section>
 </section>
-
-<script>
-  (function () {
-    const zone = document.getElementById('upload-zone');
-    const fileInput = document.getElementById('file-input');
-    const pathInput = document.getElementById('source-path-input');
-
-    zone.addEventListener('dragover', e => {
-      e.preventDefault();
-      zone.classList.add('border-[#c7f0c7]');
-    });
-    zone.addEventListener('dragleave', () => zone.classList.remove('border-[#c7f0c7]'));
-    zone.addEventListener('drop', e => {
-      e.preventDefault();
-      zone.classList.remove('border-[#c7f0c7]');
-      if (e.dataTransfer.files.length) {
-        fileInput.files = e.dataTransfer.files;
-        document.getElementById('upload-form').requestSubmit();
-      }
-    });
-
-    // Folder drag onto the path input area
-    if (pathInput) {
-      pathInput.addEventListener('dragover', e => e.preventDefault());
-      pathInput.addEventListener('drop', e => {
-        e.preventDefault();
-        const items = [...(e.dataTransfer.items || [])];
-        const dir = items.map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).find(en => en && en.isDirectory);
-        if (dir) {
-          pathInput.value = '/' + dir.fullPath.replace(/^\//, '');
-        }
-      });
-    }
-
-    // ── Keybindings to match the statusbar hints ──
-    dtKeys.register('u', () => fileInput.click());
-    dtKeys.register('r', () => { if (pathInput) { pathInput.focus(); pathInput.select(); } });
-    dtKeys.register('j', () => { window.location.href = '/queue'; });
-  })();
-</script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>u</b> upload</span>
-  <span class="dt-key"><b>r</b> retag</span>
-  <span class="dt-key"><b>j</b> jobs</span>
-  <span class="dt-status-note">watcher idle &middot; NORMAL</span>
 {% endblock %}

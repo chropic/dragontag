@@ -2,65 +2,52 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>dragontag | Sign In</title>
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
-  <!-- Self-hosted stylesheet (no CDN) so the sign-in page loads on an
-       air-gapped / network-restricted box. -->
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>dragontag | Sign in</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/fonts/fonts.css">
   <link rel="stylesheet" href="/static/app.css">
   <style>
-    body::before {
-      content: '';
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 9999;
-      background: linear-gradient(180deg,rgba(255,255,255,.03) 0,rgba(255,255,255,.03) 1px,transparent 1px,transparent 3px);
-      background-size: 100% 3px;
+    :root {
+      color-scheme: dark;
+      --canvas: #0B0D0B;
+      --surface: #151915;
+      --text: #E8EEE8;
+      --muted: #A6B0A6;
+      --boundary: #657065;
+      --accent: #C7F0C7;
     }
-    input:focus, textarea:focus, select:focus {
-      outline: none;
-      box-shadow: 0 0 0 1px #c7f0c7, inset 0 0 0 1px rgba(199,240,199,0.1);
-    }
-    @keyframes dt-blink { 0%,48%{opacity:1} 49%,100%{opacity:0} }
+    body { background: var(--canvas); color: var(--text); }
+    input, button { min-height: 2.75rem; font: inherit; font-size: 1rem; }
+    input { border: 1px solid var(--boundary); background: var(--canvas); color: var(--text); }
+    input::placeholder { color: var(--muted); opacity: 1; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   </style>
 </head>
-<body class="bg-black text-white font-mono min-h-screen flex items-center justify-center p-6">
-  <form method="post" action="/login"
-        class="relative bg-[#0a0d0a] p-7 w-full max-w-[420px] space-y-4 border border-[#335533]"
-        style="box-shadow:0 0 40px rgba(199,240,199,.04)">
-    <!-- corner reticles. !mt-0 shields them from the form's space-y-4, which
-         otherwise adds margin-top to every child after the first — margins
-         offset absolutely-positioned boxes, so the top-right reticle (the
-         only top-anchored non-first child) sat 16px below the corner. -->
-    <span class="absolute !mt-0 -top-px -left-px w-2.5 h-2.5 border-t border-l border-[#c7f0c7]"></span>
-    <span class="absolute !mt-0 -top-px -right-px w-2.5 h-2.5 border-t border-r border-[#c7f0c7]"></span>
-    <span class="absolute !mt-0 -bottom-px -left-px w-2.5 h-2.5 border-b border-l border-[#c7f0c7]"></span>
-    <span class="absolute !mt-0 -bottom-px -right-px w-2.5 h-2.5 border-b border-r border-[#c7f0c7]"></span>
+<body class="min-h-screen bg-black p-4 font-mono text-white">
+  <main class="mx-auto flex min-h-[calc(100vh-2rem)] w-full max-w-md items-center">
+    <form method="post" action="/login" class="w-full space-y-5 border border-[#657065] bg-[#151915] p-6">
+      <header class="space-y-2">
+        <p class="text-xl font-bold"><span class="text-[#C7F0C7]">█</span> dragontag</p>
+        <h1 class="text-base text-[#A6B0A6]">Sign in</h1>
+      </header>
 
-    <div class="flex items-center gap-2.5 font-bold text-lg">
-      <span class="text-[#c7f0c7]" style="text-shadow:0 0 12px rgba(199,240,199,.7)">&#9608;</span>dragontag
-    </div>
-    <div class="text-[11px] text-[#5a5a5a] tracking-widest -mt-2">AUTHENTICATION REQUIRED</div>
+      {% if error %}
+      <p role="alert" aria-live="assertive" class="border border-[#FFB4B4] p-3 text-base text-[#FFB4B4]">{{ error }}</p>
+      {% endif %}
 
-    {% if error %}
-    <div class="border border-[#ffb4b4] bg-[#ffb4b4]/10 px-3 py-2 text-[#ffb4b4] text-xs">{{ error }}</div>
-    {% endif %}
-
-    <label class="block">
-      <span class="text-xs text-[#8a8a8a]">login</span>
-      <input name="username" placeholder="username" autocomplete="username" value="{{ username or '' }}"
-             class="mt-1 w-full p-2.5 bg-black border border-[#2a2a2a] text-white placeholder-[#3a3a3a] text-sm focus:outline-none" />
-    </label>
-    <label class="block">
-      <span class="text-xs text-[#8a8a8a]">password</span>
-      <input name="password" placeholder="••••••••••" type="password" autocomplete="current-password"
-             class="mt-1 w-full p-2.5 bg-black border border-[#335533] text-white placeholder-[#3a3a3a] text-sm focus:outline-none" />
-    </label>
-    <button class="w-full p-2.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] text-sm hover:bg-[#0f140f] transition-colors">
-      [ authenticate &#9656; ]
-    </button>
-    <div class="text-[11px] text-[#5a5a5a] text-center pt-1">~$ dragontag --login</div>
-  </form>
+      <div>
+        <label for="username" class="block text-base">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" required
+               class="mt-1 w-full px-3" placeholder="Username">
+      </div>
+      <div>
+        <label for="password" class="block text-base">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required
+               class="mt-1 w-full px-3" placeholder="Password">
+      </div>
+      <button type="submit" class="w-full border border-[#657065] px-4 text-base hover:bg-[#242a24]">Sign in</button>
+    </form>
+  </main>
 </body>
 </html>

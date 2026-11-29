@@ -19,6 +19,12 @@ are disabled: `/docs` is the user manual, while authenticated OpenAPI and
 Swagger surfaces are provided separately. `/health`, login, setup, and static
 assets are the intentional unauthenticated surfaces.
 
+`/library` owns browsing and the track inspector; `/library/tools` runs
+folder-level maintenance; `/completions` renders the selected health report.
+`/import` is the intake UI. `/queue` is Activity and `?view=review` opens
+Review; `/jobs` and `/review` are compatibility redirects. See the
+[user-facing page map](../README.md#using-the-web-ui).
+
 SQLite lives at `${DRAGONTAG_CONFIG_PATH}/dragontag.db`. `db.session` supplies
 short-lived sessions and the engine uses `check_same_thread=False` for the
 threaded runtime. Models and shared state definitions live in `models.py`:

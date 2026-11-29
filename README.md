@@ -9,7 +9,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688?logo=fastapi&logoColor=white)
 
-Drop an audio file. Get a perfectly tagged, organized result — automatically.
+Identify, tag, and organize audio automatically; review uncertain matches in the browser.
 
 </div>
 
@@ -21,71 +21,24 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 
 ---
 
-## Features
+## Using the web UI
 
-### Identification
-
-| Feature | Description |
+| Page | Use it to |
 |---|---|
-| **MusicBrainz-first** | Short-circuits on an existing `MUSICBRAINZ_TRACKID`; otherwise searches by title / artist / album / duration with progressive fallback to maximise hit rate |
-| **AcoustID fingerprint** | Toggleable acoustic fingerprint fallback using `fpcalc` (bundled in the image) when text search comes up empty |
-| **Confidence scoring** | Matches above the threshold are tagged and moved automatically; everything else goes to review |
-| **Release consensus** | Near-tied candidates resolve to one deterministic release per album — Official status, then the release your library already uses for that release group, then the larger edition — so tracks of one album can't scatter across MusicBrainz editions and split into multiple album listings |
+| **Overview** (`/`) | Search the library and see work that needs attention. |
+| **Tracks** (`/library`) | Browse, scan, organize, or re-tag a selection. Open the track inspector to edit tags, link an existing album, or protect a track from overwrite. |
+| **Library Health** (`/completions`) | Open one report at a time. Live reports use indexed tracks; incomplete albums, missing covers, and missing genres use refreshable snapshots. |
+| **Library Tools** (`/library/tools`) | Run folder reports and targeted tag, artwork, or ReplayGain helpers. Preview cleanup before applying it; cleanup can move files and quarantine leftovers in `.dragontag-trash`. Pruning deletes known junk and empty directories. |
+| **Import** (`/import`) | Upload FLAC, MP3, WAV, M4A, or MP4 files, or queue a folder visible to the container. The watched drop folder also accepts files automatically when enabled. |
+| **Review** (`/queue?view=review`) | Confirm matches, enter tags, resolve conflicts, or prepare a MusicBrainz contribution. Verify returned metadata before applying it locally. |
+| **Activity** (`/queue`) | Filter jobs, read logs, stop supported tasks, or requeue eligible ingest jobs. |
+| **Change History** (`/changes`) | Inspect recorded changes. Reverting tags and moving a file back are separate actions. |
+| **Schedules** (`/schedule`) | Schedule scans, organize, lyric or cover fetches, cleanup, and backups. Cron uses the display timezone. Re-tagging is manual. |
+| **Settings and Help** (`/settings`, `/docs`) | Configure tagging, intake, webhooks, and backups; find task instructions in Help. |
 
-### Tagging & metadata
-
-| Feature | Description |
-|---|---|
-| **Format coverage** | FLAC · MP3 (ID3v2.4) · WAV (ID3 chunk) · M4A / MP4 |
-| **Cover art** | Best available resolution from Cover Art Archive, resized to ≤ 1200 px, embedded in the file *and* written as `cover.jpg` |
-| **Lyrics** | Native word/character timing preferred; line-synced and plain-text fallbacks are configurable |
-| **Advisory tagging** | Explicit content auto-classified from lyrics and written as `ITUNESADVISORY` |
-| **Smart formatting** | Title Case, qualifier parenthesization (`Song Live` → `Song (Live)`), grammar fixes (ALL-CAPS, contractions, possessives) |
-| **Genre filter** | MB community tags filtered against a ~1500-entry canonical genre list — kills noise like "billboard top 100"; clean tags survive as a fallback |
-| **Link to existing album** | Manually link a track's edit form to an album already in your library — inherits album, album artist, disc/track totals, and MB album IDs without any new MusicBrainz lookup; title, artist, and track number are left untouched |
-
-### Library management
-
-| Feature | Description |
-|---|---|
-| **Organize** | Moves all tracks to their canonical paths based on current filename templates; picks up manual edits after a scan |
-| **Library scan** | Indexes existing on-disk files into the DB — useful after editing tags outside dragontag |
-| **One tagging pass** | **Retag** runs every file through the same identify → tag → move pipeline as the drop folder. Album folders are identified **as a unit**: one MusicBrainz release is elected per folder and every track is tagged from it, so release-level tags (album ID, release group, album artist, date, media, type/status) can never scatter across editions and split the album in players. Uncertain groups and files not on the elected release land in review |
-| **Helpers & reports** | Individual per-folder actions: fetch lyrics/covers, extract covers, tag advisories, fix genres, ReplayGain (in-place, single-field, never move files), plus read-only reports (verify integrity, validate tags, find duplicates, find missing tracks), prune junk, and cleanup |
-| **Cleanup & quarantine** | The **Cleanup** action merges case-twin artist folders (`fakemink`/`Fakemink` — strict case/punctuation equality, never fuzzy) and edition-suffix twin album folders (`Afraid` / `Afraid - Single` / `Afraid (Deluxe)`), and moves dead folders + leftover non-audio into a quarantine folder (`<library>/.dragontag-trash`). Cover art is conservative: only byte-identical duplicates are quarantined — distinct images always stay with their album. Report-only by default; the apply variant never deletes and never touches audio. Ingest also reuses existing case-variant/edition folders (race-proof, fail-closed on I/O errors) to prevent new twins |
-| **Damaged-library recovery** | `Scan → Retag → Cleanup (apply)`: the retag pass unifies split albums and produces clean names; cleanup merges leftover twin folders |
-| **Completions page** | Library health in one place: coverage meters (lyrics/tagged/covers/genres) over live sections (songs without lyrics with per-row configured-provider fetch, untagged files, duplicate tracks + twin album folders, tag problems) and snapshot sections with refresh jobs (incomplete albums vs MusicBrainz, missing covers/genres from a read-only file scan). Rows deep-link into fixes; the page never moves or deletes files |
-| **Library table** | Column sorting and pagination (10 / 25 / 50 / 100 / 200); explicit advisory badge on each row |
-
-### Workflow
-
-| Feature | Description |
-|---|---|
-| **Drop & ingest** | Drag-and-drop in the browser or drop files into the watched folder — both hit the same pipeline |
-| **Non-blocking retag** | Queueing a folder re-tag returns instantly — the enqueue walk runs as a background job with progress and cancel |
-| **Review queue** | Low-confidence matches, missing `RELEASETYPE`, and destination conflicts surface a candidate picker with scores and links, manual MB search, and action buttons |
-| **Dry-run mode** | Preview destination paths and assembled tags without touching any files — global setting plus per-run overrides on Library actions |
-| **Change history** | Every tag-write is recorded; revert a file's tags in place or move it back to its original directory with one click |
-| **Keyboard shortcuts** | `/` focuses search, `?` opens the key reference, `g` then a letter navigates between pages, and every page wires its own keys (shown in the status bar at the bottom) for its primary actions |
-
-### Automation & notifications
-
-| Feature | Description |
-|---|---|
-| **Scheduling** | Standard cron expressions for scans, organizes, folder re-tags, lyrics/cover fetches, cleanup, and backups — with run-now, next-run display, and live plain-English descriptions. Expressions are read in your display timezone (`TZ` / in-app setting), so "At 06:00 AM" fires at 6 AM your time |
-| **Webhooks** | Discord-compatible webhook on job completion or error |
-| **Universal progress bar** | Live progress line under the nav on every page: percentage, item counts, and current file |
-
-### System
-
-| Feature | Description |
-|---|---|
-| **Scan filters** | Regex patterns (by filename), excluded directories, and excluded files — all applied to the watcher, scanner, and bulk re-tag; clearable with one click |
-| **Backup / restore** | Versioned tarball of the DB, settings, password hash, and AcoustID key; restore from the UI or the `restore_backup` CLI |
-| **Change retention** | Configurable cap on audit-log rows (`0` = unlimited) |
-| **First-run wizard** | Set credentials and AcoustID key from the browser on first boot |
-| **SQLite-backed** | All jobs and history survive container restarts |
-| **API docs** | Auth-guarded Swagger UI at `/api-docs` and raw schema at `/openapi.json` |
+Use the **Menu** on narrow screens. Terminal shortcuts are off by default; opt
+in from navigation and see **Help → Keyboard shortcuts** for the bindings.
+Legacy `/jobs` and `/review` links still open Activity and Review.
 
 ---
 
@@ -149,59 +102,23 @@ comma-separated allowlist),
 configured through `DRAGONTAG_MAX_REQUEST_BYTES` and
 `DRAGONTAG_MAX_UPLOAD_BYTES` (both default to 2 GiB).
 
-### Settings UI
-
-The **Settings** page covers everything below — changes are written atomically to `/config/settings.json`:
-
-- AcoustID fingerprint on/off, auto-apply confidence threshold
-- Lyrics: automatic fetch, native/line/plain quality tiers, selectable provider fallbacks, and skip-if-embedded
-- Network timeout for outbound MusicBrainz/AcoustID/lyrics calls (default 15s, so a stalled connection can't wedge the worker)
-- Filename templates (single-disc and multi-disc) and artist-folder split separators
-- Per-tag multi-value separators (`ARTIST`, `GENRE`, `LABEL`, …)
-- Genre limit, casing, and canonical-list junk filter
-- Fields to skip at write time across all formats
-- Watcher on/off, ignore patterns, settle window (a file is ingested only once its size stops changing, so partial SMB/NFS transfers aren't read half-written)
-- Cover-art minimum width and release-group fallback toggle
-- Discord webhook URL and on/off per event type
-- Dry-run mode, scan filters, change-retention cap, log verbosity (0–4)
-- Backup download and validated restore
-- MusicBrainz user-agent and server (for self-hosted mirrors)
-- Display timezone override — only editable when the container has no `TZ` environment variable set; `TZ` always wins
+Settings are saved atomically in `/config/settings.json`. Download or restore
+a configuration backup from Settings; a backup contains the database and
+configuration, not the audio library. Authenticated API reference:
+`/api-docs` and `/openapi.json`.
 
 ---
 
 ## How it works
 
-```
-  Drop file / upload
-        │
-        ▼
-  ┌─────────────────┐
-  │  Watcher / UI   │──── enqueue ────► Job row (SQLite)
-  └─────────────────┘                        │
-                                             ▼
-                          ┌──────────────────────────────────────┐
-                          │  Pipeline                             │
-                          │                                       │
-                          │  1. Read existing tags + filename     │
-                          │  2. MBID short-circuit (if present)   │
-                          │     else  MusicBrainz text search     │
-                          │     else  AcoustID fingerprint        │
-                          │                                       │
-                          │  3. Score top candidate               │
-                          │     ≥ threshold ──► auto-apply        │
-                          │     < threshold ──► review queue      │
-                          │                                       │
-                          │  4. Assemble TrackTags from MB        │
-                          │  5. Fetch cover art (CAA)             │
-                           │  6. Fetch lyrics (LiriQo + fallbacks)  │
-                          │  7. Write tags (format-aware)         │
-                          │  8. Move into library + cover.jpg     │
-                          │  9. Fire webhook (if configured)      │
-                          └──────────────────────────────────────┘
-```
+Import and re-tag create durable SQLite jobs. The worker uses existing
+MusicBrainz IDs or a metadata search, with optional AcoustID fallback. Album
+folders go through release selection together. High-confidence results are
+tagged and moved; uncertain matches and conflicts go to Review. Use **Preview
+only** on re-tag forms to inspect proposed tags and paths without writing audio.
 
-Files in the review queue show the top 5 MB candidates with scores and links. Destination conflicts get **replace / rename / skip / skip + delete** buttons; the last option keeps the existing library file and permanently deletes the incoming duplicate after confirmation.
+For destination conflicts, **Skip + Delete** keeps the library copy and
+permanently removes the incoming file only after a full-content duplicate check.
 
 ### Data-integrity guarantees
 
@@ -266,15 +183,14 @@ uvicorn dragontag.app.main:app --reload --port 7593
 
 ### Front-end
 
-The UI is a self-hosted terminal/TUI design (JetBrains Mono, monochrome, `.dt-*` panel
-primitives) — no CDN. The stylesheet is compiled ahead of time and committed:
+The UI uses server-rendered Jinja with vendored HTMX, Alpine.js, and fonts.
+Rebuild the committed stylesheet after changing template classes or CSS:
 
 ```bash
-# After editing templates or frontend/app.input.css, rebuild dragontag/app/web/static/app.css
 bash frontend/build_css.sh
 ```
 
-See `frontend/README.md` for the `.dt-*` component layer and font details.
+See [the frontend guide](frontend/README.md) for layout and browser checks.
 
 ### Database migrations
 

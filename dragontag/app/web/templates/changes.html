@@ -1,122 +1,120 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Changes{% endblock %}
+{% block title %}dragontag | Change History{% endblock %}
 {% block content %}
-<div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-  <div class="flex items-center gap-2">
-    <span class="text-[#c7f0c7]">&#9656;</span>
-    <h2 class="font-bold text-lg">changes</h2>
-    <span class="text-[#5a5a5a] text-xs">audit log</span>
-  </div>
-  <div class="flex items-center gap-3">
-    <span class="text-[#8a8a8a] text-xs">last {{ changes|length }} change{% if changes|length != 1 %}s{% endif %}</span>
-    {% if changes %}
-    <form method="post" action="/changes/clear" class="inline"
-          onsubmit="return confirm('Clear all change records? Files and tags are untouched, but revert / move-back will no longer be possible for these entries.');">
-      <button class="text-xs px-3 py-1 border border-[#5a3a3a] bg-[#0e0808] text-[#ffb4b4] hover:border-[#ffb4b4]">[ clear all ]</button>
-    </form>
-    {% endif %}
-  </div>
-</div>
+<section class="space-y-5">
+  <header class="flex flex-wrap items-baseline justify-between gap-2">
+    <div>
+      <p class="dt-label">audit</p>
+      <h1 class="text-lg font-bold">Change History</h1>
+    </div>
+    <p class="text-xs text-[#8a8a8a]">{{ changes|length }} recent record{% if changes|length != 1 %}s{% endif %} · newest first</p>
+  </header>
 
-<p class="text-[#8a8a8a] text-xs mb-4 leading-relaxed max-w-3xl">Each row is a tag write the pipeline applied to a file. Reverting restores the
-file's original tags in place and removes the <code class="text-[#cfcfcf]">cover.jpg</code> dragontag added.
-"Move back" returns the file to its pre-pipeline directory and adds it to the excluded files (Settings → Scan filters) so it isn't automatically re-ingested.
-The number of records kept is configurable in Settings.</p>
+  <section class="dt-panel px-4 py-4" aria-labelledby="change-history-help">
+    <h2 id="change-history-help" class="dt-label">what this history records</h2>
+    <ul class="mt-3 list-disc space-y-2 pl-5 text-sm text-[#cfcfcf]">
+      <li>Records are created for tag writes. Library scans update the index and do not add entries here.</li>
+      <li><strong>Revert</strong> restores the original tags in place and removes a <code>cover.jpg</code> sidecar only when dragontag created it. It does not move the audio file.</li>
+      <li><strong>Move back</strong> is a separate action: it returns the audio file to its original directory and adds that exact file path to scan exclusions so it is not automatically re-ingested.</li>
+    </ul>
+    <p class="mt-3 border-t border-[#242424] pt-3 text-xs text-[#8a8a8a]">
+      Change history cannot be cleared here. Removing a record would disable its revert and move-back actions; it would not change audio files or tags.
+    </p>
+  </section>
 
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-3">
-  <span class="dt-label">change history</span>
-  <span class="dt-label-r">newest first</span>
-  <div class="flex items-center gap-2 mb-3">
-    <span class="text-[#5a5a5a] text-sm">/</span>
-    <input type="text" id="changes-filter" data-dt-search placeholder="filter by file, artist, album…"
-           class="w-full bg-transparent border-0 p-0 text-sm text-white placeholder-[#3a3a3a] focus:outline-none" style="box-shadow:none">
-  </div>
-  <table class="w-full text-sm table-fixed">
-    <thead>
-      <tr class="text-left text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]">
-        <th class="text-left py-2 pr-3 w-2/5">file / applied tags</th>
-        <th class="text-left pr-3 w-1/5">when</th>
-        <th class="text-left pr-3 w-[15%]">status</th>
-        <th class="text-left">action</th>
-      </tr>
-    </thead>
-    <tbody>
-    {% for c in changes %}
-      <tr class="border-b border-[#141414] hover:bg-[#0d0d0d] align-top">
-        <td class="py-2 pr-3">
-          <div class="text-[#e6e6e6] truncate">{{ c.new_tags_json.get('title') or c.original_name }}</div>
-          <div class="text-[#8a8a8a] text-xs truncate">
-            {{ c.new_tags_json.get('artist_display') or '—' }}{% if c.new_tags_json.get('album') %} · {{ c.new_tags_json.get('album') }}{% endif %}
-          </div>
-          <div class="text-[#5a5a5a] text-xs truncate">{{ c.file_path }}</div>
-        </td>
-        <td class="py-2 pr-3 text-[#5a5a5a] text-xs">{{ format_local(c.created_at) }}</td>
-        <td class="py-2 pr-3 text-xs">
-          {% if c.reverted_at %}
-            <span class="text-[#5a5a5a]">&middot; reverted</span>
-          {% elif c.revert_error %}
-            <span class="text-[#ffb4b4]" title="{{ c.revert_error }}">&#10005; revert failed</span>
+  <section class="dt-panel px-4 py-4" aria-labelledby="change-records-heading">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 id="change-records-heading" class="dt-label">records</h2>
+      <span class="text-xs text-[#8a8a8a]">Newest first</span>
+    </div>
+    <div class="mt-3 flex items-center gap-2 border-b border-[#242424] pb-3">
+      <label for="changes-filter" class="text-sm text-[#8a8a8a]">Filter</label>
+      <input type="search" id="changes-filter" data-dt-search
+             placeholder="File, artist, album, or ID"
+             class="min-h-11 min-w-0 flex-1 border border-[#2a2a2a] bg-black px-3 text-sm text-white">
+    </div>
+
+    <div class="mt-3 overflow-x-auto">
+      <table class="w-full min-w-[42rem] text-sm">
+        <thead>
+          <tr class="border-b border-[#1f1f1f] text-left text-[10px] uppercase tracking-widest text-[#8a8a8a]">
+            <th class="w-2/5 py-2 pr-3">file and applied tags</th>
+            <th class="w-36 py-2 pr-3">when</th>
+            <th class="w-40 py-2 pr-3">audit status</th>
+            <th class="py-2">actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in changes %}
+          <tr class="border-b border-[#141414] align-top hover:bg-[#0d0d0d]">
+            <td class="py-3 pr-3">
+              <p class="break-words text-[#e6e6e6]">{{ c.new_tags_json.get('title') or c.original_name }}</p>
+              <p class="mt-1 break-words text-xs text-[#cfcfcf]">
+                {{ c.new_tags_json.get('artist_display') or '—' }}{% if c.new_tags_json.get('album') %} · {{ c.new_tags_json.get('album') }}{% endif %}
+              </p>
+              <p class="mt-1 break-all text-xs text-[#8a8a8a]">{{ c.file_path }}</p>
+              <p class="mt-1 text-xs text-[#8a8a8a]">
+                Change #{{ c.id }}{% if c.job_id %} · job #<a href="/jobs/{{ c.job_id }}" class="hover:text-white hover:underline">{{ c.job_id }}</a>{% endif %}
+              </p>
+            </td>
+            <td class="py-3 pr-3 text-xs text-[#8a8a8a]"><time>{{ format_local(c.created_at) }}</time></td>
+            <td class="py-3 pr-3 text-xs">
+              {% if c.revert_error %}
+              <p class="font-bold text-[#ffb4b4]">Revert failed</p>
+              <p class="mt-1 break-words text-[#ffb4b4]">{{ c.revert_error }}</p>
+              {% elif c.reverted_at %}
+              <p class="text-[#8a8a8a]">Reverted</p>
+              <p class="mt-1 text-[#8a8a8a]"><time>{{ format_local(c.reverted_at) }}</time></p>
+              {% else %}
+              <p class="text-[#c7f0c7]">Applied</p>
+              {% endif %}
+            </td>
+            <td class="py-3">
+              <div class="flex flex-wrap gap-2">
+                {% if not c.reverted_at %}
+                <form method="post" action="/changes/{{ c.id }}/revert"
+                      onsubmit="return confirm('Restore the original tags in place? This does not move the audio file.');">
+                  <button class="min-h-11 border border-[#4a4326] px-3 text-xs text-[#f2e5b5] hover:border-[#f2e5b5]">Revert tags</button>
+                </form>
+                {% endif %}
+                {% if c.original_path and c.original_path != c.file_path %}
+                <form method="post" action="/changes/{{ c.id }}/move-back"
+                      onsubmit="return confirm('Move the audio file back to its original directory? Its original path will be excluded from automatic scans.');">
+                  <button class="min-h-11 border border-[#2a2a2a] px-3 text-xs text-[#cfcfcf] hover:border-[#8a8a8a]"
+                          title="Move back to {{ c.original_path }}">Move back</button>
+                </form>
+                {% endif %}
+                {% if c.reverted_at and (not c.original_path or c.original_path == c.file_path) %}
+                <span class="text-xs text-[#8a8a8a]">No further action</span>
+                {% endif %}
+              </div>
+              {% if c.original_path and c.original_path != c.file_path %}
+              <p class="mt-2 break-all text-xs text-[#8a8a8a]" title="{{ c.original_path }}">Original: {{ c.original_path }}</p>
+              {% endif %}
+            </td>
+          </tr>
           {% else %}
-            <span class="text-[#c7f0c7]">&#9679; applied</span>
-          {% endif %}
-        </td>
-        <td class="py-2">
-          <div class="flex gap-1 flex-wrap">
-            {% if not c.reverted_at %}
-            <form method="post" action="/changes/{{ c.id }}/revert" class="inline"
-                  onsubmit="return confirm('Restore the original tags for this file? This rewrites the tags in place.');">
-              <button class="text-xs px-3 py-1 border border-[#4a4326] bg-[#0e0d08] text-[#f2e5b5] hover:border-[#f2e5b5]">&#8634; revert</button>
-            </form>
-            {% endif %}
-            {% if c.original_path and c.original_path != c.file_path %}
-            {# Path is shown via the title tooltip, not interpolated into the JS
-               string — apostrophes in paths would break the inline handler. #}
-            <form method="post" action="/changes/{{ c.id }}/move-back" class="inline"
-                  onsubmit="return confirm('Move the file back to its original directory? It will be added to the excluded files so it is not re-ingested.');">
-              <button class="text-xs px-3 py-1 border border-[#2a2a2a] bg-[#0c0c0c] text-[#cfcfcf] hover:border-[#3a3a3a]"
-                      title="Move back to {{ c.original_path }}">&#8617; move back</button>
-            </form>
-            {% endif %}
-          </div>
-        </td>
-      </tr>
-    {% else %}
-      <tr><td class="py-4 text-[#8a8a8a]" colspan="4">No changes recorded yet.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-</div>
+          <tr><td class="py-4 text-sm text-[#8a8a8a]" colspan="4">No change records yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p id="changes-filter-empty" class="hidden py-4 text-sm text-[#8a8a8a]">No records match this filter.</p>
+    </div>
+  </section>
+</section>
 
 <script>
-  // ── Keybindings: / focuses the filter box, v reverts the hovered row,
-  // b moves the hovered row back to its original directory. ──
-  document.getElementById('changes-filter').addEventListener('input', (e) => {
-    const q = e.target.value.toLowerCase();
-    document.querySelectorAll('table tbody tr').forEach(tr => {
-      tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+  const changeFilter = document.getElementById('changes-filter');
+  changeFilter.addEventListener('input', () => {
+    const query = changeFilter.value.trim().toLowerCase();
+    const rows = [...document.querySelectorAll('tbody tr')];
+    let visible = 0;
+    rows.forEach((row) => {
+      const matches = row.textContent.toLowerCase().includes(query);
+      row.hidden = !matches;
+      if (matches) visible++;
     });
-  });
-  let dtFocusedRow = null;
-  document.addEventListener('mouseover', (e) => {
-    const tr = e.target.closest('table tbody tr');
-    if (tr) dtFocusedRow = tr;
-  });
-  dtKeys.register('v', () => {
-    if (!dtFocusedRow) return;
-    const btn = dtFocusedRow.querySelector('form[action$="/revert"] button');
-    if (btn) btn.click();
-  });
-  dtKeys.register('b', () => {
-    if (!dtFocusedRow) return;
-    const btn = dtFocusedRow.querySelector('form[action$="/move-back"] button');
-    if (btn) btn.click();
+    document.getElementById('changes-filter-empty').classList.toggle('hidden', visible > 0);
   });
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>v</b> revert</span>
-  <span class="dt-key"><b>b</b> move back</span>
-  <span class="dt-key"><b>/</b> filter</span>
-  <span class="dt-status-note">{{ changes|length }} record{% if changes|length != 1 %}s{% endif %} &middot; newest first</span>
 {% endblock %}

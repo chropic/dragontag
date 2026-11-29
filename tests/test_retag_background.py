@@ -143,8 +143,8 @@ def test_invalid_path_errors_without_creating_a_job(client, tmp_path):
 
     resp = client.post("/library/bulk-retag", data={"source_path": str(tmp_path / "nope")})
 
-    assert resp.status_code == 204  # htmx-less toast path returns no redirect on error
-    assert "error" in resp.headers.get("HX-Trigger", "")
+    assert resp.status_code == 303  # plain forms return with a visible error notice
+    assert "dt_level=error" in resp.headers["location"]
     with session() as s:
         after = len(s.exec(select(Job).where(Job.kind == "retag")).all())
     assert after == before

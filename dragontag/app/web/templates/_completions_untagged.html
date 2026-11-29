@@ -21,7 +21,7 @@
         {% else %}release id{% endif %}
       </td>
       <td class="py-1.5 text-right">
-        <a href="/library?q={{ (t.title or t.path) | urlencode }}" class="text-xs text-[#cfcfcf] hover:underline">library</a>
+        <a href="/library?folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or t.path) | urlencode }}" class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline">Open track search</a>
       </td>
     </tr>
   {% else %}

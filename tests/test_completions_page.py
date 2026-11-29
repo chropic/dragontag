@@ -1,6 +1,7 @@
 """The Completions page: live gap queries (lyrics/untagged/duplicates/tag
 problems), snapshot sections (missing tracks via IncompleteAlbum, covers +
 genres via HealthItem written by scan_health), section fragments, dismiss."""
+import re
 import wave
 from pathlib import Path
 
@@ -69,9 +70,38 @@ def test_page_renders_with_summary_and_sections(client, folder):
     resp = client.get("/completions")
 
     assert resp.status_code == 200
-    for name in ("missing-tracks", "duplicates", "no-lyrics", "covers",
-                 "genres", "untagged", "tag-problems"):
-        assert f"/completions/section/{name}" in resp.text
+    names = ("missing-tracks", "duplicates", "no-lyrics", "covers",
+             "genres", "untagged", "tag-problems")
+    for name in names:
+        assert f"/completions?section={name}" in resp.text
+    active_reports = re.findall(r'id="sec-([^"]+)"', resp.text)
+    assert len(active_reports) == 1
+    assert active_reports[0] in names
+
+
+def test_page_loads_only_the_selected_health_report(client):
+    resp = client.get("/completions?section=duplicates")
+
+    assert resp.status_code == 200
+    assert 'id="sec-duplicates"' in resp.text
+    assert resp.text.count('id="sec-') == 1
+    for name in ("missing-tracks", "no-lyrics", "covers", "genres", "untagged", "tag-problems"):
+        assert f'id="sec-{name}"' not in resp.text
+
+
+def test_health_pagination_keeps_report_in_plain_and_htmx_links(client, folder):
+    fid, root = folder
+    for i in range(11):
+        _track(
+            fid, root / f"no-lyrics-{i}.flac", title=f"Song {i}",
+            artist="A", has_lyrics=False,
+        )
+
+    resp = client.get("/completions?section=no-lyrics&page_size=10")
+
+    assert resp.status_code == 200
+    assert 'href="/completions?section=no-lyrics&amp;page=2&amp;page_size=10"' in resp.text
+    assert 'hx-get="/completions/section/no-lyrics?page=2&amp;page_size=10"' in resp.text
 
 
 def test_no_lyrics_and_untagged_sections(client, folder):
@@ -86,7 +116,7 @@ def test_no_lyrics_and_untagged_sections(client, folder):
     no_lyrics = client.get("/completions/section/no-lyrics").text
     assert "NoLyricsSong" in no_lyrics
     assert "HasLyrics" not in no_lyrics
-    assert "fetch lyrics" in no_lyrics
+    assert "Fetch lyrics" in no_lyrics
 
     untagged = client.get("/completions/section/untagged").text
     assert "UntaggedSong" in untagged

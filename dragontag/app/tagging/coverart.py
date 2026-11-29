@@ -157,6 +157,29 @@ def fetch_for_release(release_mbid: str) -> CoverArt | None:
     return _pick_and_download(fronts)
 
 
+def fetch_preview_for_release(release_mbid: str) -> CoverArt | None:
+    """Fetch only a small CAA thumbnail for the authenticated same-origin preview."""
+    meta = _get_json(f"{_CAA_BASE}/release/{release_mbid}")
+    fronts = [img for img in (meta or {}).get("images", []) if img.get("front")]
+    if not fronts:
+        return None
+    thumbs = fronts[0].get("thumbnails", {}) or {}
+    for key in ("250", "small"):
+        url = thumbs.get(key)
+        if not url:
+            continue
+        try:
+            response, data = fetch_bytes(
+                url, timeout=10, max_bytes=512 * 1024,
+                validate=False, allow_redirects=True,
+            )
+            if response.status_code == 200 and (cover := _probe_image(data)):
+                return cover
+        except (requests.RequestException, ValueError):
+            continue
+    return None
+
+
 def fetch_for_release_group(rg_mbid: str) -> CoverArt | None:
     """Fall back to the release-group cover (shared across all releases)."""
     meta = _get_json(f"{_CAA_BASE}/release-group/{rg_mbid}")

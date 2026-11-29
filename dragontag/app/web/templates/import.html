@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}dragontag | Import{% endblock %}
+{% block content %}
+<section class="mx-auto max-w-3xl space-y-5">
+  <header>
+    <p class="dt-label">import</p>
+    <h1 class="text-lg font-bold">Add music to dragontag</h1>
+    <p class="mt-2 text-sm text-[#8a8a8a]">
+      For automatic intake, place files in the configured watched drop folder. Use an upload or server-folder path below for a one-time import.
+    </p>
+  </header>
+
+  <section class="dt-panel dt-panel-focus px-4 py-4" aria-labelledby="upload-heading">
+    <h2 id="upload-heading" class="dt-label">upload audio files</h2>
+    <p id="upload-formats" class="mt-2 text-xs text-[#8a8a8a]">Supported formats: FLAC, MP3, WAV, M4A, MP4.</p>
+    <form method="post" action="/upload" enctype="multipart/form-data" class="mt-3 space-y-3">
+      <label for="import-files" class="block text-sm text-[#cfcfcf]">Choose one or more audio files</label>
+      <input id="import-files" type="file" name="files" accept=".flac,.mp3,.wav,.m4a,.mp4" multiple
+             aria-describedby="upload-formats upload-count"
+             class="block min-h-11 w-full border border-[#2a2a2a] bg-black px-2 py-2 text-sm text-white">
+      <p id="upload-count" class="text-xs text-[#8a8a8a]" role="status" aria-live="polite">No files selected.</p>
+      <button class="min-h-11 border border-[#335533] px-4 text-sm text-[#c7f0c7] hover:border-[#c7f0c7]">Upload and queue</button>
+    </form>
+    <p class="mt-3 text-xs text-[#8a8a8a]">
+      Supported files in a mixed batch can be queued while unsupported files are rejected. If the request itself fails, check Activity before retrying.
+    </p>
+  </section>
+
+  <section class="dt-panel px-4 py-4" aria-labelledby="server-folder-heading">
+    <h2 id="server-folder-heading" class="dt-label">import from a server folder</h2>
+    <p class="mt-2 text-xs text-[#8a8a8a]">
+      Enter a path visible inside the dragontag container, not a path on your browser's computer. The folder must be readable by dragontag.
+    </p>
+    <form method="post" action="/library/bulk-retag" class="mt-3 space-y-3">
+      <input type="hidden" name="return_to" value="/import">
+      <div>
+        <label for="server-source-path" class="mb-1 block text-sm text-[#cfcfcf]">Folder path inside the container</label>
+        <input id="server-source-path" type="text" name="source_path" required
+               placeholder="/music/incoming"
+               class="min-h-11 w-full border border-[#2a2a2a] bg-black px-3 py-2 text-sm text-white">
+      </div>
+      <div>
+        <label for="import-run-mode" class="mb-1 block text-sm text-[#cfcfcf]">Run mode</label>
+        <select id="import-run-mode" name="dry_run_mode" class="min-h-11 w-full border border-[#2a2a2a] bg-black px-3 py-2 text-sm text-white">
+          <option value="default">Use configured default — {{ "preview only" if dry_run_default else "write changes" }}</option>
+          <option value="preview">Preview only — do not write tags or move files</option>
+          <option value="write">Write tags and move files</option>
+        </select>
+      </div>
+      <button class="min-h-11 border border-[#2a2a2a] px-4 text-sm text-[#cfcfcf] hover:border-[#cfcfcf]">Queue folder import</button>
+    </form>
+  </section>
+</section>
+
+<script>
+  document.getElementById('import-files').addEventListener('change', function () {
+    const count = this.files.length;
+    document.getElementById('upload-count').textContent =
+      count === 0 ? 'No files selected.' : `${count} file${count === 1 ? '' : 's'} selected.`;
+  });
+</script>
+{% endblock %}

@@ -2,8 +2,15 @@
 {% block title %}MusicBrainz editor handoff â€” dragontag{% endblock %}
 {% block content %}
 <div class="max-w-3xl mx-auto">
-  <a href="/review/{{ job.id }}/contribute?mode={{ mode }}&contribution_id={{ contribution.id }}" class="text-[#8a8a8a] hover:text-white">&larr; contribution</a>
+  <a href="/review/{{ job.id }}/contribute?mode={{ mode }}&amp;contribution_id={{ contribution.id }}&amp;page={{ return_page|urlencode }}&amp;page_size={{ return_page_size|urlencode }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="text-[#8a8a8a] hover:text-white">&larr; contribution</a>
   <h2 class="font-bold text-lg mt-4 mb-3">Official MusicBrainz editor handoff</h2>
+  <ol aria-label="MusicBrainz contribution steps" class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-4 gap-1 mb-4 text-[10px]">
+    {% for step in ['Draft', 'Check for duplicates', 'Review decisions', 'Open MusicBrainz editor', 'Record result', 'Verify', 'Apply locally'] %}
+    <li {% if loop.index == 4 %}aria-current="step"{% endif %} class="border p-2 {% if loop.index < 4 %}border-[#242424] text-[#c7f0c7]{% elif loop.index == 4 %}border-[#4a4326] text-[#f2e5b5]{% else %}border-[#242424] text-[#5a5a5a]{% endif %}">
+      <span class="block text-[#5a5a5a]">{{ loop.index }}.</span>{{ step }}
+    </li>
+    {% endfor %}
+  </ol>
   <div class="border border-[#4a4326] p-4 text-sm mb-4">
     <p class="text-[#f2e5b5]">Review the seeded editor carefully. The external submission is made by you in your MusicBrainz browser session, not by dragontag.</p>
     <p class="text-[#8a8a8a] mt-2">A returned MBID is recorded as submitted/pending until a later WS/2 refresh verifies the entity. No local audio file changes at this stage.</p>

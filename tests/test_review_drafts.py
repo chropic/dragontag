@@ -51,13 +51,27 @@ def test_autosave_restore_and_explicit_reset(client):
         assert draft.fields_json["title"] == "Saved title"
         assert draft.fields_json["artist"] == ["A", "B"]
         assert "ignored" not in draft.fields_json
-    page = client.get("/queue")
+    page = client.get(f"/queue?view=review&job_id={job_id}")
     assert page.status_code == 200
     assert "Saved title" in page.text
     response = client.post(f"/review/{job_id}/reset")
     assert response.status_code == 303
     with session() as s:
         assert s.get(ReviewDraft, job_id) is None
+
+
+def test_review_list_does_not_auto_open_and_loads_all_page_drafts(client):
+    review_job()
+    second_id = review_job()
+    with session() as s:
+        s.add(ReviewDraft(job_id=second_id, fields_json={"title": "second item saved title"}))
+        s.commit()
+
+    response = client.get("/queue?view=review")
+
+    assert response.status_code == 200
+    assert 'data-open-job-id=""' in response.text
+    assert "second item saved title" in response.text
 
 
 def test_resolution_cleanup_keeps_external_outcome(client):

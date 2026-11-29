@@ -1,327 +1,154 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Queue{% endblock %}
+{% block title %}dragontag | Review{% endblock %}
 {% block content %}
 <div class="flex items-center gap-2 mb-5">
-  <span class="text-[#c7f0c7]">&#9656;</span>
-  <h2 class="font-bold text-lg">queue</h2>
-  <span class="text-[#5a5a5a] text-xs">jobs &amp; review</span>
+  <span class="text-[#f2e5b5]">&#9650;</span>
+  <h2 class="font-bold text-lg">review</h2>
+  <span class="text-[#5a5a5a] text-xs">{{ items|length }} shown</span>
+  <a href="/musicbrainz/contributions" class="ml-auto text-xs text-[#8a8a8a] hover:text-white hover:underline">MusicBrainz contribution history</a>
 </div>
-
-{# ====================== Jobs section ====================== #}
-
-<!-- Stats bar -->
-<div class="grid grid-cols-3 gap-4 mb-5">
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-3">
-    <span class="dt-label">pending</span>
-    <p class="font-bold text-2xl text-white">{{ pending }}</p>
-  </div>
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-3">
-    <span class="dt-label">done</span>
-    <p class="font-bold text-2xl text-[#c7f0c7]">{{ done_today }}</p>
-  </div>
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-3">
-    <span class="dt-label">errors</span>
-    <p class="font-bold text-2xl {% if errors > 0 %}text-[#ffb4b4]{% else %}text-[#e6e6e6]{% endif %}">{{ errors }}</p>
-  </div>
-</div>
-
-<!-- Bulk controls -->
-<div class="flex gap-2 mb-4 items-center flex-wrap text-xs">
-  <form id="jobs-bulk-form" method="post" action="/jobs/clear-selected" class="inline flex items-center gap-2"
-        onsubmit="return confirm('Delete the selected job rows? In-flight jobs are skipped; saved review fields and unresolved contribution drafts for deleted rows are discarded.');">
-    <label class="flex items-center gap-1 text-[#8a8a8a]">
-      <input type="checkbox" id="jobs-select-all"
-             onchange="document.querySelectorAll('input[name=job_ids][form=jobs-bulk-form]').forEach(c=>c.checked=this.checked)">
-      select all
-    </label>
-    <button class="px-3 py-1 border border-[#5a3a3a] text-[#ffb4b4] hover:border-[#ffb4b4]">clear selected</button>
-  </form>
-  <form method="post" action="/jobs/cancel-queued" class="inline"
-        onsubmit="return confirm('Cancel every queued job? Files are kept and jobs become skipped.');">
-    <button class="px-3 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a]">cancel all queued</button>
-  </form>
-  <form method="post" action="/jobs/clear-completed" class="inline"
-        onsubmit="return confirm('Delete every completed job row? File changes and retained MusicBrainz contribution outcomes remain auditable.');">
-    <button class="px-3 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a]">clear completed</button>
-  </form>
-  <form method="post" action="/jobs/clear-errors" class="inline"
-        onsubmit="return confirm('Delete every error job row and any unresolved saved review state attached to it?');">
-    <button class="px-3 py-1 border border-[#5a3a3a] text-[#ffb4b4] hover:border-[#ffb4b4]">clear errors</button>
-  </form>
-  <form method="post" action="/jobs/clear-needs-review" class="inline"
-        onsubmit="return confirm('Clear the entire review queue? Saved manual fields and unresolved MusicBrainz contribution drafts will be discarded; submitted outcomes are retained.');">
-    <button class="px-3 py-1 border border-[#4a4326] text-[#f2e5b5] hover:border-[#f2e5b5]">clear review queue</button>
-  </form>
-  <form method="post" action="/jobs/clear-all" class="inline ml-auto"
-        onsubmit="return confirm('Delete every non-active job? This removes done, error, skipped, and needs-review rows plus unresolved review drafts; submitted MusicBrainz outcomes remain.');">
-    <button class="px-3 py-1 border border-[#5a3a3a] text-[#ffb4b4] hover:border-[#ffb4b4]">clear all</button>
-  </form>
-</div>
-
-<!-- Job table -->
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4">
-  <span class="dt-label">jobs</span>
-  <table class="w-full text-sm">
-    <thead>
-      <tr class="text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]">
-        <th class="text-left py-2 pr-2 w-6"></th>
-        <th class="text-left py-2 pr-3 w-10">#</th>
-        <th class="text-left pr-3">file</th>
-        <th class="text-left pr-3">status</th>
-        <th class="text-left pr-3">score</th>
-        <th class="text-left pr-3">updated</th>
-        <th class="text-left">actions</th>
-      </tr>
-    </thead>
-    <tbody>
-    {% for j in jobs %}
-      <tr class="border-b border-[#141414] hover:bg-[#0d0d0d]">
-        <td class="py-2 pr-2"><input type="checkbox" name="job_ids" value="{{ j.id }}" form="jobs-bulk-form"></td>
-        <td class="py-2 pr-3 text-[#5a5a5a] text-xs">{{ j.id }}</td>
-        <td class="py-2 pr-3 truncate max-w-xs">
-          <a class="text-[#cfcfcf] hover:text-white hover:underline" href="/jobs/{{ j.id }}">{{ j.original_name }}</a>
-          {% if j.dry_run_override == true or (j.review_reason and j.review_reason.value == "dry_run") %}
-          <span class="text-[10px] px-1.5 py-0.5 border border-[#2a2a2a] text-[#8a8a8a] ml-1" title="Ran in dry-run mode (no files written)">DRY</span>
-          {% endif %}
-        </td>
-        <td class="py-2 pr-3">
-          <span class="
-            {% if j.status.value == 'done' %}text-[#c7f0c7]
-            {% elif j.status.value == 'error' %}text-[#ffb4b4]
-            {% elif j.status.value == 'needs_review' %}text-[#f2e5b5]
-            {% elif j.status.value == 'running' %}text-[#f2e5b5]
-            {% elif j.status.value == 'skipped' %}text-[#5a5a5a]
-            {% else %}text-[#8a8a8a]{% endif %}">
-            {%- if j.status.value == 'done' %}&#9679; done
-            {%- elif j.status.value == 'error' %}&#10005; error
-            {%- elif j.status.value == 'needs_review' %}&#9650; review
-            {%- elif j.status.value == 'running' %}&#9727; running
-            {%- elif j.status.value == 'skipped' %}&middot; skipped
-            {%- else %}&middot; {{ j.status.value }}{% endif -%}
-          </span>
-        </td>
-        <td class="py-2 pr-3 text-[#8a8a8a]">
-          {% if j.score is not none %}{{ "%.2f"|format(j.score) }}{% endif %}
-        </td>
-        <td class="py-2 pr-3 text-[#5a5a5a] text-xs">{{ format_local(j.updated_at) }}</td>
-        <td class="py-2">
-          <div class="flex gap-2 text-xs">
-            <button type="button" class="text-[#8a8a8a] hover:text-white"
-                    aria-expanded="false" aria-controls="log-{{ j.id }}"
-                    hx-get="/jobs/{{ j.id }}/log" hx-target="#log-cell-{{ j.id }}"
-                    onclick="this.setAttribute('aria-expanded', !document.getElementById(this.getAttribute('aria-controls')).classList.toggle('hidden'))">log</button>
-            {% if j.status.value == 'queued' %}
-            <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline">
-              <button class="text-[#8a8a8a] hover:text-[#ffb4b4]">cancel</button>
-            </form>
-            {% endif %}
-            {% if j.status.value == 'running' %}
-            <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline"
-                  onsubmit="return confirm('Stop this task? Work done so far is kept.');">
-              <button class="text-[#8a8a8a] hover:text-[#ffb4b4]">stop</button>
-            </form>
-            {% endif %}
-            {% if j.status.value in ['done', 'error', 'skipped'] %}
-            <form method="post" action="/jobs/{{ j.id }}/requeue" class="inline">
-              <button class="text-[#8a8a8a] hover:text-white">requeue</button>
-            </form>
-            {% endif %}
-          </div>
-        </td>
-      </tr>
-      <tr id="log-{{ j.id }}" class="hidden border-b border-[#141414]">
-        <td id="log-cell-{{ j.id }}" colspan="7" class="p-0"></td>
-      </tr>
-    {% else %}
-      <tr><td class="py-4 text-[#8a8a8a]" colspan="7">No jobs yet.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
-
-  <div class="flex items-center justify-between gap-4 mt-3 text-xs text-[#5a5a5a]">
-    <label class="flex items-center gap-1">
-      per page
-      <select onchange="window.location='/queue?page=1&page_size=' + this.value"
-              class="bg-black border border-[#2a2a2a] px-1 py-0.5 text-[#cfcfcf]">
-        {% for ps in page_sizes %}
-        <option value="{{ ps }}" {% if ps == page_size %}selected{% endif %}>{{ ps }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {% if total_pages > 1 %}
-    <div class="flex items-center gap-4">
-      {% if page > 1 %}
-      <a href="/queue?page={{ page - 1 }}&page_size={{ page_size }}" class="hover:text-white">&larr; prev</a>
-      {% endif %}
-      <span class="text-[#cfcfcf]">page {{ page }} / {{ total_pages }}</span>
-      {% if page < total_pages %}
-      <a href="/queue?page={{ page + 1 }}&page_size={{ page_size }}" class="hover:text-white">next &rarr;</a>
-      {% endif %}
-    </div>
-    {% endif %}
-  </div>
-</div>
-
-{# ====================== Review section ====================== #}
-<div class="mb-8 mt-8 pt-6 border-t border-[#242424]">
-  <div class="flex items-center gap-2 mb-4">
-    <span class="text-[#f2e5b5]">&#9650;</span>
-    <h3 class="font-bold text-base">needs review</h3>
-    {% if items %}<span class="text-xs px-2 py-0.5 border border-[#4a4326] text-[#f2e5b5]">{{ items|length }}</span>{% endif %}
-    <a href="/musicbrainz/contributions" class="ml-auto text-xs text-[#8a8a8a] hover:text-white hover:underline">MusicBrainz contribution history</a>
-  </div>
-
-{% if items %}
-<form hx-post="/review/bulk-apply" hx-swap="none" action="/review/bulk-apply" method="post"
-      id="review-bulk-form" class="mb-3 flex items-center gap-3 text-sm">
-  <label class="flex items-center gap-2 text-[#8a8a8a]">
-    <input type="checkbox" id="review-select-all" onchange="document.querySelectorAll('input[name=job_ids][form=review-bulk-form]').forEach(c=>c.checked=this.checked)">
-    select all
-  </label>
-  <button type="submit" class="px-3 py-1 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f]">apply selected</button>
-  <span class="text-[#5a5a5a] text-xs">{{ items|length }} item{% if items|length != 1 %}s{% endif %}</span>
-</form>
-<script>
-  // Gather each checked job's chosen candidate (and cover) from its own
-  // per-job review form into hidden inputs on the bulk form, so one submit
-  // applies every selection at once. Jobs with no resolvable recording/release
-  // (e.g. conflict / dry-run items) are simply skipped.
-  (function () {
-    const bulk = document.getElementById('review-bulk-form');
-    if (!bulk) return;
-    function dtToast(message, level) {
-      document.body.dispatchEvent(new CustomEvent('showToast', { detail: { message, level } }));
-    }
-    // Gather each checked job's chosen recording/release + cover into the htmx
-    // request params (configRequest, so ordering can't drop them). An empty
-    // batch cancels the request instead of round-tripping — the page never
-    // reloads, so the selection stays exactly as it is.
-    bulk.addEventListener('htmx:configRequest', function (evt) {
-      const params = evt.detail.parameters;
-      // These controls are associated through form="review-bulk-form" but
-      // live beside the form in the DOM, so form.querySelectorAll() cannot see
-      // them. Query the document for form-associated checked controls.
-      const checked = document.querySelectorAll(
-        'input[name=job_ids][form=review-bulk-form]:checked');
-      let resolved = 0;
-      // Some params (repeated artist rows) must round-trip as arrays so
-      // form.getlist() sees every value; htmx sends arrays as repeated keys.
-      function setParam(key, value) {
-        if (params[key] === undefined) {
-          params[key] = value;
-        } else if (Array.isArray(params[key])) {
-          params[key].push(value);
-        } else {
-          params[key] = [params[key], value];
-        }
-      }
-      checked.forEach(function (cb) {
-        const id = cb.value;
-        // Manual-tag override wins per card: if the manual panel for this job
-        // has a title + ≥1 non-empty artist, emit manual_{id}_* params and count
-        // it as resolved. MB-pick and manual cards can mix in one batch.
-        const manualForm = document.getElementById('manual-form-' + id);
-        if (manualForm) {
-          const mTitle = (manualForm.querySelector('input[name=title]') || {}).value || '';
-          const mArtists = [...manualForm.querySelectorAll('input[name=artist]')]
-            .map(function (i) { return i.value.trim(); }).filter(Boolean);
-          if (mTitle.trim() && mArtists.length) {
-            setParam('manual_' + id + '_title', mTitle.trim());
-            mArtists.forEach(function (a) { setParam('manual_' + id + '_artist', a); });
-            const mAA = [...manualForm.querySelectorAll('input[name=album_artist]')]
-              .map(function (i) { return i.value.trim(); }).filter(Boolean);
-            mAA.forEach(function (a) { setParam('manual_' + id + '_album_artist', a); });
-            ['album', 'date', 'track_num', 'track_total', 'disc_num', 'disc_total', 'genres'].forEach(function (n) {
-              const el = manualForm.querySelector('[name=' + n + ']');
-              if (el && el.value.trim()) setParam('manual_' + id + '_' + n, el.value.trim());
-            });
-            const rt = manualForm.querySelector('select[name=release_type]');
-            if (rt && rt.value) setParam('manual_' + id + '_release_type', rt.value);
-            const adv = manualForm.querySelector('select[name=advisory]');
-            if (adv && adv.value !== '') setParam('manual_' + id + '_advisory', adv.value);
-            resolved++;
-            return;
-          }
-        }
-        const jobForm = document.getElementById('apply-form-' + id);
-        if (!jobForm) return;
-        let rec = '', rel = '';
-        const pick = jobForm.querySelector('input[name=pick]:checked');
-        if (pick && pick.value.indexOf('|') !== -1) {
-          [rec, rel] = pick.value.split('|');
-        } else {
-          const mr = jobForm.querySelector('input[name=manual_recording_id]');
-          const ml = jobForm.querySelector('input[name=manual_release_id]');
-          rec = mr ? mr.value.trim() : '';
-          rel = ml ? ml.value.trim() : '';
-        }
-        if (!rec || !rel) return;  // nothing resolvable — leave it out of the batch
-        params['pick_' + id] = rec + '|' + rel;
-        resolved++;
-        const coverEl = jobForm.querySelector('input[name=cover_release_id]');
-        const coverExplicit = jobForm.querySelector('input[name=cover_release_explicit]');
-        if (coverExplicit && coverExplicit.value === '1' && coverEl && coverEl.value) {
-          params['cover_' + id] = coverEl.value;
-          params['cover_explicit_' + id] = '1';
-        } else {
-          // The tagging release is authoritative unless the user clicked an
-          // alternate thumbnail. Never forward the top candidate's stale
-          // hidden default after a different candidate/manual result is picked.
-          params['cover_' + id] = rel;
-        }
-      });
-      if (resolved === 0) {
-        evt.preventDefault();  // cancel the htmx request; keep the selection
-        dtToast(
-          checked.length
-            ? 'Selected items have no match to apply — pick a candidate first.'
-            : 'Nothing selected — tick the review items you want to apply.',
-          'error'
-        );
-      }
-    });
-  })();
-</script>
-{% endif %}
 
 <script>
   window.dtServerReviewDrafts = {{ review_drafts | tojson }};
+  function sameManualDraft(local, saved) {
+    return !!saved && Object.keys(local).length === Object.keys(saved).length &&
+      Object.keys(local).every(key => JSON.stringify(local[key]) === JSON.stringify(saved[key]));
+  }
   window.dtManualHasSaved = function (id) {
     const value = window.dtServerReviewDrafts[String(id)] || window.dtServerReviewDrafts[Number(id)];
     return !!(value && (value.title || (Array.isArray(value.artist) && value.artist.some(Boolean))));
   };
 </script>
-{% for j in items %}
+
+{% set selected_reason = reason_filter|default('') %}
+<div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+  <section id="review-list" class="{% if selected_job %}hidden{% endif %} xl:block min-w-0 border border-[#242424] bg-[#0a0a0a] p-3">
+    <div class="flex items-center gap-2 mb-3">
+      <h3 class="font-bold text-sm">review items</h3>
+      <span class="text-xs text-[#5a5a5a]">page {{ page }} / {{ total_pages }}</span>
+    </div>
+    <form id="review-filter" method="get" action="/queue" class="flex items-center gap-2 mb-3 text-xs">
+      <input type="hidden" name="view" value="review">
+      <input type="hidden" name="page" value="1">
+      <input type="hidden" name="page_size" value="{{ page_size }}">
+      <label for="review-reason-filter" class="text-[#8a8a8a]">reason</label>
+      <select id="review-reason-filter" name="reason" onchange="this.form.requestSubmit()" class="min-w-0 bg-black border border-[#2a2a2a] px-2 py-1 text-[#cfcfcf]">
+        <option value="" {% if selected_reason in ['', 'all'] %}selected{% endif %}>all reasons</option>
+        {% for reason, label in [
+          ('low_score', 'low score'), ('no_match', 'no match'),
+          ('destination_conflict', 'destination conflict'), ('cover_fetch_failed', 'cover fetch failed'),
+          ('missing_releasetype', 'missing release type'), ('dry_run', 'dry run'),
+          ('destination_unresolved', 'destination unresolved'), ('destination_unsafe', 'destination unsafe'),
+          ('album_mismatch', 'album mismatch'), ('duplicate_detected', 'duplicate detected')
+        ] %}
+        <option value="{{ reason }}" {% if selected_reason == reason %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="px-2 py-1 border border-[#2a2a2a] text-[#8a8a8a] hover:text-white">filter</button>
+    </form>
+
+    {% if items %}
+    <form id="review-bulk-form" hx-post="/review/bulk-apply" hx-swap="none" action="/review/bulk-apply" method="post" class="mb-3">
+      <div class="flex flex-wrap items-center gap-3 text-xs">
+        <label class="flex items-center gap-1 text-[#8a8a8a]">
+          <input type="checkbox" id="review-select-all"> select all on this page
+        </label>
+        <button type="button" id="review-prepare-bulk" class="px-3 py-1 border border-[#335533] text-[#c7f0c7] hover:border-[#c7f0c7]">Review selected decisions</button>
+      </div>
+      <div id="review-bulk-confirm" hidden class="mt-3 border border-[#4a4326] bg-black p-3 text-xs">
+        <h4 class="font-bold text-[#f2e5b5]">Confirm bulk apply</h4>
+        <p id="review-bulk-summary" class="text-[#cfcfcf] mt-1" aria-live="polite"></p>
+        <ul id="review-bulk-decisions" class="mt-2 text-[#8a8a8a] list-disc pl-5"></ul>
+        <ul id="review-bulk-unresolved" class="mt-2 text-[#ffb4b4] list-disc pl-5"></ul>
+        <div class="flex gap-2 mt-3">
+          <button type="button" id="review-bulk-back" class="px-3 py-1 border border-[#2a2a2a] text-[#8a8a8a]">Back to selection</button>
+          <button type="submit" id="review-bulk-confirm-submit" disabled class="px-3 py-1 border border-[#335533] text-[#c7f0c7] disabled:opacity-40">Confirm and apply selected</button>
+        </div>
+      </div>
+      <div id="review-bulk-generated" hidden></div>
+    </form>
+    {% endif %}
+
+    <ul id="review-items" class="space-y-1">
+      {% for item in items %}
+      <li class="dt-review-list-item border border-[#1f1f1f] {% if item.id == open_job_id %}bg-[#101410]{% else %}bg-black{% endif %}" data-job-id="{{ item.id }}">
+        <div class="flex items-start gap-2 p-2">
+          <input id="review-job-{{ item.id }}" type="checkbox" name="job_ids" value="{{ item.id }}" form="review-bulk-form"
+                 aria-label="Select {{ item.original_name }} for bulk apply"
+                 class="mt-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]">
+          <a class="min-w-0 flex-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]"
+             href="/queue?view=review&amp;job_id={{ item.id }}&amp;page={{ page }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}">
+            <span class="block truncate font-medium text-white hover:underline">{{ item.original_name }}</span>
+            <span class="flex flex-wrap items-center gap-2 mt-1 text-xs">
+              <span class="px-1.5 py-0.5 border border-[#4a4326] text-[#f2e5b5]">{{ (item.review_reason.value | replace('_', ' ')) if item.review_reason else "review" }}</span>
+              {% if item.score is not none %}<span class="text-[#8a8a8a]">score {{ "%.2f"|format(item.score) }}</span>{% endif %}
+              {% if item.dry_run_override == true or (item.review_reason and item.review_reason.value == "dry_run") %}<span class="text-[#8a8a8a]">DRY</span>{% endif %}
+            </span>
+          </a>
+          {% if item.id == open_job_id %}<span class="text-xs text-[#c7f0c7]">open</span>{% endif %}
+        </div>
+      </li>
+      {% else %}
+      <li class="py-4 text-sm text-[#8a8a8a]">Nothing needs review.</li>
+      {% endfor %}
+    </ul>
+
+    {% if total_pages > 1 %}
+    <nav aria-label="Review pages" class="flex items-center justify-between gap-3 mt-3 text-xs text-[#8a8a8a]">
+      {% if page > 1 %}<a class="hover:text-white" href="/queue?view=review&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}">&larr; previous</a>{% else %}<span></span>{% endif %}
+      <span class="text-[#cfcfcf]">page {{ page }} / {{ total_pages }}</span>
+      {% if page < total_pages %}<a class="hover:text-white" href="/queue?view=review&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}">next &rarr;</a>{% else %}<span></span>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+
+  <section id="review-inspector" data-open-job-id="{{ open_job_id or '' }}" class="{% if not selected_job %}hidden{% endif %} xl:block min-w-0">
+    {% if selected_job %}
+    <a class="block w-full xl:hidden border border-[#2a2a2a] px-3 py-2 mb-3 text-sm text-[#c7f0c7] hover:border-[#c7f0c7]" href="/queue?view=review&amp;page={{ page }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}">&larr; Back to review</a>
+    {% set nav = namespace(previous=None, next=None, before=None, found=false) %}
+    {% for item in items %}
+      {% if nav.found and nav.next is none %}{% set nav.next = item.id %}{% endif %}
+      {% if item.id == open_job_id %}{% set nav.previous = nav.before %}{% set nav.found = true %}{% endif %}
+      {% set nav.before = item.id %}
+    {% endfor %}
+    {% set previous_id = previous_job_id if previous_job_id is defined else nav.previous %}
+    {% set next_id = next_job_id if next_job_id is defined else nav.next %}
+    <div class="flex items-center justify-between gap-3 mb-3 text-xs">
+      <div>
+        {% if previous_id %}<a class="text-[#8a8a8a] hover:text-white" href="/queue?view=review&amp;job_id={{ previous_id }}&amp;page={{ page }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}">&larr; previous</a>{% endif %}
+      </div>
+      <div>
+        {% if next_id %}<a class="text-[#8a8a8a] hover:text-white" href="/queue?view=review&amp;job_id={{ next_id }}&amp;page={{ page }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}">next &rarr;</a>{% endif %}
+      </div>
+    </div>
+    <div id="review-selected-detail">
+{% set j = selected_job %}
 {% set saved_draft = review_drafts.get(j.id, {}) %}
 <div class="relative border border-[#242424] bg-[#0a0a0a] px-3 py-2.5 mb-2 dt-review-item"
      data-job-id="{{ j.id }}"
      x-data="{ manual: false }"
      x-init="manual = window.dtReviewPanelOpen ? window.dtReviewPanelOpen('{{ j.id }}', 'manual', window.dtManualHasSaved('{{ j.id }}')) : window.dtManualHasSaved('{{ j.id }}')">
-  <div class="flex items-center gap-3">
-    <span class="shrink-0 border-r border-[#242424] pr-3" @click.stop>
-      <input id="review-job-{{ j.id }}" type="checkbox" name="job_ids" value="{{ j.id }}" form="review-bulk-form"
-             aria-label="Select {{ j.original_name }} for bulk apply"
-             class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]">
-    </span>
-    <a href="/jobs/{{ j.id }}" @click.stop
-       class="font-medium text-white hover:underline truncate focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]">{{ j.original_name }}</a>
+  <div class="flex flex-wrap items-center gap-3">
+    <h3 class="min-w-0 truncate font-medium text-white">{{ j.original_name }}</h3>
+    <a href="/jobs/{{ j.id }}" class="shrink-0 text-xs text-[#8a8a8a] hover:text-white hover:underline">job log</a>
     <span class="text-xs px-2 py-0.5 border border-[#4a4326] text-[#f2e5b5]">{{ (j.review_reason.value | replace('_', ' ')) if j.review_reason else "review" }}</span>
     {% if j.dry_run_override == true or (j.review_reason and j.review_reason.value == "dry_run") %}
     <span class="text-xs px-2 py-0.5 border border-[#2a2a2a] text-[#8a8a8a]" title="Ran in dry-run mode (no files written)">DRY</span>
     {% endif %}
     {% if j.score is not none %}<span class="text-xs text-[#8a8a8a]">score {{ "%.2f"|format(j.score) }}</span>{% endif %}
-    <div class="ml-auto flex items-center gap-2 shrink-0">
+    <div class="flex flex-wrap items-center gap-2">
       {% if not (j.review_reason and j.review_reason.value in ["destination_conflict", "dry_run"]) %}
-      <button type="button" @click="manual = !manual; window.dtReviewSetPanel('{{ j.id }}', 'manual', manual)"
+      <button type="button" x-cloak @click="manual = !manual; window.dtReviewSetPanel('{{ j.id }}', 'manual', manual)" :aria-expanded="manual" aria-controls="manual-panel-{{ j.id }}"
               class="text-xs text-[#8a8a8a] hover:text-[#c7f0c7]" :class="{ 'text-[#c7f0c7]': manual }">manual tag</button>
       {% if j.review_reason and j.review_reason.value in ["no_match", "album_mismatch"] %}
-      <a href="/review/{{ j.id }}/contribute{% if latest_contributions.get(j.id) %}?mode={{ latest_contributions[j.id].mode }}&contribution_id={{ latest_contributions[j.id].id }}{% endif %}"
+       <a href="/review/{{ j.id }}/contribute{% if latest_contributions.get(j.id) %}?mode={{ latest_contributions[j.id].mode }}&contribution_id={{ latest_contributions[j.id].id }}{% endif %}{% if latest_contributions.get(j.id) %}&amp;{% else %}?{% endif %}page={{ page }}&amp;page_size={{ page_size }}{% if selected_reason %}&amp;reason={{ selected_reason|urlencode }}{% endif %}"
          class="text-xs text-[#f2e5b5] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]">contribute to MusicBrainz{% if latest_contributions.get(j.id) %} ({{ latest_contributions[j.id].status | replace('_', ' ') }}){% endif %}</a>
       {% endif %}
       {% endif %}
-      <button type="button" title="Remove from review queue (keeps the file; job becomes skipped)"
-              hx-post="/review/{{ j.id }}/skip" hx-target="closest .dt-review-item" hx-swap="outerHTML"
-              class="text-[#8a8a8a] hover:text-[#ffb4b4] text-lg leading-none px-1">&times;</button>
+      <form method="post" action="/review/{{ j.id }}/skip"
+            hx-post="/review/{{ j.id }}/skip" hx-target="closest .dt-review-item" hx-swap="outerHTML">
+        <button title="Keep the file and mark the job skipped" class="min-h-11 text-[#8a8a8a] hover:text-white px-1">Skip</button>
+      </form>
     </div>
   </div>
   {% if j.source_path %}
@@ -346,14 +173,16 @@
   {# ---- manual tag (reveals the same field set as the library track editor);
      submits the hand-entered tags for a full apply (write + cover/lyrics +
      move) via the background worker, then removes the card. ---- #}
-  <div class="mt-3 hidden" :class="{ 'hidden': !manual }">
+  <div id="manual-panel-{{ j.id }}" class="mt-3" x-show="manual">
     <form id="manual-form-{{ j.id }}"
+          method="post" action="/review/{{ j.id }}/manual-apply"
           hx-post="/review/{{ j.id }}/manual-apply"
           hx-target="closest .dt-review-item" hx-swap="outerHTML" hx-disabled-elt="find .manual-submit-btn"
-          class="relative space-y-2 border border-[#242424] pt-5 px-3 pb-3 dt-manual-form" data-job-id="{{ j.id }}">
+          class="relative space-y-2 border border-[#242424] pt-5 px-3 pb-3 dt-manual-form"
+          data-job-id="{{ j.id }}" data-draft-state="{% if saved_draft %}saved{% else %}empty{% endif %}">
       <span class="dt-label">manual tags</span>
-      <div class="grid grid-cols-2 gap-2 text-xs">
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a] col-span-2">Title
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+        <label class="flex flex-col gap-0.5 text-[#8a8a8a] sm:col-span-2">Title
           <input name="title" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none"></label>
         {# Multi-value ARTIST via one row per name; the "+" clones another row.
            Server joins them with settings().separators.ARTIST for the display
@@ -399,7 +228,7 @@
             <option value="0">clean</option>
             <option value="1">explicit</option>
           </select></label>
-        <label class="flex flex-col gap-0.5 text-[#8a8a8a] col-span-2">Genre
+        <label class="flex flex-col gap-0.5 text-[#8a8a8a] sm:col-span-2">Genre
           <input name="genres" class="bg-black border border-[#2a2a2a] text-white px-2 py-1 focus:outline-none"></label>
       </div>
       <p class="text-xs text-[#5a5a5a]">Title + at least one artist required. Cover art (local fallback) and lyrics are fetched automatically, then the file is moved into the library.</p>
@@ -689,12 +518,187 @@
     {% endif %}
   {% endif %}
 </div>
-{% else %}
-<p class="text-[#8a8a8a]">Nothing needs review.</p>
-{% endfor %}
+    </div>
+    <div id="review-resolved" hidden class="border border-[#242424] bg-[#0a0a0a] p-8 text-center text-sm text-[#8a8a8a]">This item left the review queue. Choose another item from the list.</div>
+    {% else %}
+    <div class="hidden xl:block border border-[#242424] bg-[#0a0a0a] p-8 text-center text-sm text-[#5a5a5a]">Select a review item to inspect its candidates and decisions.</div>
+    {% endif %}
+  </section>
 </div>
 
 <script>
+// Review bulk apply is a two-step action. Require a saved choice for every
+// selected job; the endpoint's legacy top-candidate fallback is not used here.
+(function () {
+  const bulk = document.getElementById('review-bulk-form');
+  if (!bulk) return;
+  const panel = document.getElementById('review-bulk-confirm');
+  const summary = document.getElementById('review-bulk-summary');
+  const decisionsList = document.getElementById('review-bulk-decisions');
+  const unresolvedList = document.getElementById('review-bulk-unresolved');
+  const generated = document.getElementById('review-bulk-generated');
+  const submit = document.getElementById('review-bulk-confirm-submit');
+  const inspector = document.getElementById('review-inspector');
+  let preparedIds = [];
+  function parseStore(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key) || ''); }
+    catch (_) { return fallback; }
+  }
+  function manualIsComplete(draft) {
+    return !!(draft && String(draft.title || '').trim() &&
+      Array.isArray(draft.artist) && draft.artist.some(value => String(value).trim()));
+  }
+  function manualHasText(draft) {
+    return !!(draft && Object.values(draft).some(value =>
+      Array.isArray(value)
+        ? value.some(item => String(item).trim())
+        : String(value == null ? '' : value).trim()
+    ));
+  }
+  function add(name, value) {
+    if (value === undefined || value === null || value === '') return;
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = name;
+    input.value = String(value);
+    generated.appendChild(input);
+  }
+  function addManual(id, draft) {
+    add('manual_' + id + '_title', draft.title);
+    (draft.artist || []).filter(Boolean).forEach(value => add('manual_' + id + '_artist', value));
+    (draft.album_artist || []).filter(Boolean).forEach(value => add('manual_' + id + '_album_artist', value));
+    ['album', 'date', 'track_num', 'track_total', 'disc_num', 'disc_total',
+      'release_type', 'advisory', 'genres'].forEach(name => {
+      if (String(draft[name] || '').trim() || (name === 'advisory' && draft[name] === '0')) {
+        add('manual_' + id + '_' + name, draft[name]);
+      }
+    });
+  }
+  function setCheckboxesDisabled(disabled) {
+    document.querySelectorAll('input[name=job_ids][form=review-bulk-form]')
+      .forEach(box => { box.disabled = disabled; });
+  }
+  function resetConfirmation() {
+    panel.hidden = true;
+    generated.replaceChildren();
+    decisionsList.replaceChildren();
+    unresolvedList.replaceChildren();
+    submit.disabled = true;
+    setCheckboxesDisabled(false);
+  }
+  document.getElementById('review-prepare-bulk').addEventListener('click', function () {
+    const selected = new Set(parseStore('dt.review.selected', []));
+    document.querySelectorAll('input[name=job_ids][form=review-bulk-form]:checked')
+      .forEach(box => selected.add(box.value));
+    const ids = [...selected];
+    generated.replaceChildren();
+    decisionsList.replaceChildren();
+    unresolvedList.replaceChildren();
+    preparedIds = [];
+    if (!ids.length) {
+      document.body.dispatchEvent(new CustomEvent('showToast', {
+        detail: { message: 'Select at least one review item first.', level: 'error' }
+      }));
+      return;
+    }
+    const ui = parseStore('dt.review.ui', {});
+    const serverDrafts = window.dtServerReviewDrafts || {};
+    const manualLocal = parseStore('dt.review.manual', {});
+    const problems = [];
+    const decisions = [];
+    ids.forEach(id => {
+      const manualForm = document.getElementById('manual-form-' + id);
+      const localManual = manualLocal[String(id)];
+      const state = manualForm && manualForm.dataset.draftState;
+      const savedManual = serverDrafts[String(id)] || serverDrafts[Number(id)];
+      if (['saving', 'failed', 'unverified'].includes(state) ||
+          (localManual && (savedManual || manualHasText(localManual)) &&
+            !sameManualDraft(localManual, savedManual))) {
+        problems.push('Job ' + id + ': manual tags are not confirmed saved on the server.');
+        return;
+      }
+      if (manualIsComplete(savedManual)) {
+        decisions.push({ id, manual: savedManual, description: 'server-saved manual tags' });
+        return;
+      }
+      if (manualHasText(localManual) || manualHasText(savedManual)) {
+        problems.push('Job ' + id + ': finish saving or clear the manual draft before bulk apply.');
+        return;
+      }
+      const applyForm = document.getElementById('apply-form-' + id);
+      const customCover = applyForm && applyForm.querySelector('input[name=cover_art_file]');
+      if ((ui[String(id)] && ui[String(id)].customCover) ||
+          (customCover && customCover.files && customCover.files.length)) {
+        problems.push('Job ' + id + ': custom covers must be applied individually and reselected.');
+        return;
+      }
+      let pick = ui[String(id)] && ui[String(id)].pick;
+      if (!pick && applyForm) {
+        const selected = applyForm.querySelector('input[name=pick]:checked');
+        if (selected) pick = selected.value;
+        else {
+          const rec = applyForm.querySelector('input[name=manual_recording_id]');
+          const rel = applyForm.querySelector('input[name=manual_release_id]');
+          if (rec && rel && rec.value.trim() && rel.value.trim()) {
+            pick = rec.value.trim() + '|' + rel.value.trim();
+          }
+        }
+      }
+      if (!pick || !pick.includes('|') || !pick.split('|')[0].trim() || !pick.split('|')[1].trim()) {
+        problems.push('Job ' + id + ': choose a candidate or save complete manual tags.');
+        return;
+      }
+      const row = ui[String(id)] || {};
+      const [, release] = pick.split('|');
+      decisions.push({
+        id,
+        pick,
+        cover: row.cover,
+        coverExplicit: !!row.cover && !row.customCover,
+        release: release.trim(),
+        description: 'candidate ' + pick
+      });
+    });
+    panel.hidden = false;
+    setCheckboxesDisabled(true);
+    if (problems.length) {
+      summary.textContent = 'Not ready: ' + problems.length + ' selected item(s) need a decision.';
+      problems.forEach(message => {
+        const item = document.createElement('li');
+        item.textContent = message;
+        unresolvedList.appendChild(item);
+      });
+      submit.textContent = 'Resolve incomplete decisions first';
+      submit.disabled = true;
+      return;
+    }
+    ids.forEach(id => add('job_ids', id));
+    decisions.forEach(decision => {
+      const item = document.createElement('li');
+      item.textContent = 'Job ' + decision.id + ': ' + decision.description;
+      decisionsList.appendChild(item);
+      if (decision.manual) {
+        addManual(decision.id, decision.manual);
+      } else {
+        add('pick_' + decision.id, decision.pick);
+        if (decision.coverExplicit && decision.cover !== decision.release) {
+          add('cover_' + decision.id, decision.cover);
+          add('cover_explicit_' + decision.id, '1');
+        }
+      }
+    });
+    preparedIds = ids;
+    summary.textContent = 'Confirm applying ' + ids.length + ' selected item(s) using the decisions listed below.';
+    submit.textContent = 'Confirm and apply ' + ids.length + ' selected item(s)';
+    submit.disabled = false;
+  });
+  document.getElementById('review-bulk-back').addEventListener('click', resetConfirmation);
+  bulk.addEventListener('submit', function (event) {
+    if (panel.hidden || !preparedIds.length || submit.disabled) event.preventDefault();
+  });
+  bulk.addEventListener('htmx:afterRequest', resetConfirmation);
+})();
+
 window.addEventListener('pageshow', function(e) {
   if (e.persisted) {
     document.querySelectorAll('.review-submit-btn').forEach(function(btn) {
@@ -704,30 +708,15 @@ window.addEventListener('pageshow', function(e) {
   }
 });
 
-// ── Keybindings: space selects the hovered job/review row, a applies the
-// hovered review item, x cancels the hovered job. ──
+// Opt-in terminal shortcut: apply the hovered review item.
 let dtFocusedRow = null;
 document.addEventListener('mouseover', (e) => {
-  const el = e.target.closest('table tbody tr, .dt-review-item');
+  const el = e.target.closest('.dt-review-list-item, .dt-review-item');
   if (el) dtFocusedRow = el;
-});
-dtKeys.register(' ', () => {
-  if (!dtFocusedRow) return;
-  const cb = dtFocusedRow.querySelector('input[type=checkbox][name=job_ids]');
-  if (cb) {
-    cb.checked = !cb.checked;
-    // Fire change so the review-selection persistence (below) records it.
-    cb.dispatchEvent(new Event('change', { bubbles: true }));
-  }
 });
 dtKeys.register('a', () => {
   if (!dtFocusedRow) return;
   const btn = dtFocusedRow.querySelector('.review-submit-btn');
-  if (btn) btn.click();
-});
-dtKeys.register('x', () => {
-  if (!dtFocusedRow) return;
-  const btn = dtFocusedRow.querySelector('form[action$="/cancel"] button');
   if (btn) btn.click();
 });
 
@@ -798,6 +787,10 @@ dtKeys.register('x', () => {
     if (event.target.name === 'cover_release_id') update(card.dataset.jobId, { cover: event.target.value, customCover: false });
     if (event.target.name === 'release_type_override') update(card.dataset.jobId, { releaseType: event.target.value });
   });
+  document.addEventListener('click', function (event) {
+    const radio = event.target.closest && event.target.closest('.dt-review-item input[name=pick]');
+    if (radio) update(radio.closest('.dt-review-item').dataset.jobId, { pick: radio.value, cover: null });
+  });
   function restore() { document.querySelectorAll('.dt-review-item[data-job-id]').forEach(restoreCard); }
   window.addEventListener('DOMContentLoaded', restore);
   window.addEventListener('pageshow', restore);
@@ -814,6 +807,7 @@ dtKeys.register('x', () => {
   const LS_KEY = 'dt.review.selected';
   const reviewBoxes = () =>
     document.querySelectorAll('input[name=job_ids][form=review-bulk-form]');
+  let resolvingId = null;
   const loadSel = () => {
     try { return new Set(JSON.parse(localStorage.getItem(LS_KEY) || '[]')); }
     catch (_) { return new Set(); }
@@ -835,6 +829,7 @@ dtKeys.register('x', () => {
     if (!all) return;
     const boxes = [...reviewBoxes()];
     all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    all.indeterminate = !all.checked && boxes.some(b => b.checked);
   };
   const restoreSel = () => {
     const sel = loadSel();
@@ -847,36 +842,59 @@ dtKeys.register('x', () => {
     if (t.name === 'job_ids' && t.getAttribute('form') === 'review-bulk-form') {
       saveSel(); syncSelectAll();
     } else if (t.id === 'review-select-all') {
+      reviewBoxes().forEach(box => { box.checked = t.checked; });
       saveSel();
+      syncSelectAll();
     }
   });
   window.addEventListener('DOMContentLoaded', restoreSel);
   window.addEventListener('pageshow', restoreSel);
 
-  // Bulk apply resolves server-side to a list of enqueued job ids; remove those
-  // cards from the DOM (the bulk form uses hx-swap=none, so nothing is swapped)
-  // and drop them from the persisted selection.
+  // Only ids explicitly resolved by the server are removed from browser state.
   document.body.addEventListener('reviewApplied', (e) => {
     const ids = (e.detail && e.detail.ids) || [];
     ids.forEach((id) => {
       forget(id);
-      const box = document.querySelector(
-        'input[name=job_ids][form=review-bulk-form][value="' + id + '"]');
-      const card = box && box.closest('.dt-review-item');
-      if (card) card.remove();
+      const row = document.querySelector('.dt-review-list-item[data-job-id="' + id + '"]');
+      if (row) row.remove();
+      if (String(id) === inspector.dataset.openJobId) {
+        document.getElementById('review-selected-detail').hidden = true;
+        document.getElementById('review-resolved').hidden = false;
+      }
     });
+    if (ids.some(id => String(id) === inspector.dataset.openJobId)) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('job_id');
+      window.history.replaceState(null, '', url);
+    }
     syncSelectAll();
   });
 
-  // A single apply / skip / manual-apply swaps the whole card out. Forget that
-  // exact id before the swap; inner search-result swaps never match the card.
+  // A successful single apply / skip / manual-apply explicitly resolves this id.
   document.body.addEventListener('htmx:beforeSwap', (e) => {
     const target = e.detail && e.detail.target;
-    if (target && target.matches && target.matches('.dt-review-item')) {
+    const status = e.detail && e.detail.xhr && e.detail.xhr.status;
+    if (target && target.matches && target.matches('.dt-review-item') && status >= 200 && status < 300) {
+      resolvingId = target.dataset.jobId;
       forget(target.dataset.jobId);
     }
   });
-  document.body.addEventListener('htmx:afterSwap', syncSelectAll);
+  document.body.addEventListener('htmx:afterSwap', (e) => {
+    syncSelectAll();
+    if (!resolvingId) return;
+    const id = resolvingId;
+    resolvingId = null;
+    const row = document.querySelector('.dt-review-list-item[data-job-id="' + id + '"]');
+    if (row) row.remove();
+    const resolved = document.getElementById('review-resolved');
+    if (resolved && id === inspector.dataset.openJobId) {
+      document.getElementById('review-selected-detail').hidden = true;
+      resolved.hidden = false;
+      const url = new URL(window.location.href);
+      url.searchParams.delete('job_id');
+      window.history.replaceState(null, '', url);
+    }
+  });
 
 })();
 
@@ -961,10 +979,10 @@ dtKeys.register('x', () => {
     const all = loadAll();
     const data = readForm(form);
     all[form.dataset.jobId] = data;
-    window.dtServerReviewDrafts[form.dataset.jobId] = data;
     saveAll(all);
     const id = form.dataset.jobId;
     const status = form.querySelector('.dt-draft-status');
+    form.dataset.draftState = 'saving';
     if (status) status.textContent = 'saving…';
     clearTimeout(saveTimers[id]);
     saveTimers[id] = setTimeout(function () {
@@ -977,14 +995,22 @@ dtKeys.register('x', () => {
         if (!response.ok) throw new Error('save failed (' + response.status + ')');
         return response.json();
       }).then(function () {
-        if (status) status.textContent = 'saved on server';
+        if (JSON.stringify(readForm(form)) === JSON.stringify(data)) {
+          window.dtServerReviewDrafts[id] = data;
+          form.dataset.draftState = 'saved';
+          if (status) status.textContent = 'saved on server';
+        }
       }).catch(function () {
-        if (status) status.textContent = 'save failed — do not reload until saving succeeds';
+        if (JSON.stringify(readForm(form)) === JSON.stringify(data)) {
+          form.dataset.draftState = 'failed';
+          if (status) status.textContent = 'save failed — do not reload until saving succeeds';
+        }
       });
     }, 450);
   }
   function restoreForm(form) {
     if (!form || !form.dataset.jobId) return;
+    if (['saving', 'failed', 'unverified'].includes(form.dataset.draftState)) return;
     const data = loadAll()[form.dataset.jobId];
     if (!data) return;
     const t = form.querySelector('input[name=title]');
@@ -1013,6 +1039,17 @@ dtKeys.register('x', () => {
     if (rt && data.release_type != null) rt.value = data.release_type;
     const adv = form.querySelector('select[name=advisory]');
     if (adv && data.advisory != null) adv.value = data.advisory;
+    const serverDraft = window.dtServerReviewDrafts[form.dataset.jobId];
+    if (sameManualDraft(data, serverDraft)) {
+      form.dataset.draftState = 'saved';
+    } else if (serverDraft || Object.values(data).some(value =>
+      Array.isArray(value)
+        ? value.some(item => String(item).trim())
+        : String(value == null ? '' : value).trim()
+    )) {
+      form.dataset.draftState = 'unverified';
+      form.querySelector('.dt-draft-status').textContent = 'Local edits are not confirmed saved';
+    }
   }
 
   document.addEventListener('input', function (e) {
@@ -1024,8 +1061,8 @@ dtKeys.register('x', () => {
     if (form) saveForm(form);
   });
 
-  function pruneAndRestore() {
-    // Restore every visible manual form.
+  function restoreManualForms() {
+    // Restore this page's form only; missing DOM is never stale-state evidence.
     document.querySelectorAll('.dt-manual-form').forEach(restoreForm);
   }
   function forgetDraft(id) {
@@ -1051,14 +1088,17 @@ dtKeys.register('x', () => {
         if (status) status.textContent = 'reset failed';
       });
   });
-  window.addEventListener('DOMContentLoaded', pruneAndRestore);
-  window.addEventListener('pageshow', pruneAndRestore);
+  window.addEventListener('DOMContentLoaded', restoreManualForms);
+  window.addEventListener('pageshow', restoreManualForms);
   document.body.addEventListener('reviewApplied', function (event) {
     ((event.detail && event.detail.ids) || []).forEach(forgetDraft);
   });
   document.body.addEventListener('htmx:beforeSwap', function (event) {
     const target = event.detail && event.detail.target;
-    if (target && target.matches && target.matches('.dt-review-item')) forgetDraft(target.dataset.jobId);
+    const status = event.detail && event.detail.xhr && event.detail.xhr.status;
+    if (target && target.matches && target.matches('.dt-review-item') && status >= 200 && status < 300) {
+      forgetDraft(target.dataset.jobId);
+    }
   });
 })();
 
@@ -1083,11 +1123,4 @@ dtKeys.register('x', () => {
   window.addEventListener('pageshow', restore);
 })();
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>space</b> select</span>
-  <span class="dt-key"><b>a</b> apply</span>
-  <span class="dt-key"><b>x</b> cancel</span>
-  <span class="dt-status-note">{{ pending }} pending &middot; {% if items %}{{ items|length }} review{% else %}0 review{% endif %} &middot; {{ errors }} error{% if errors != 1 %}s{% endif %}</span>
 {% endblock %}

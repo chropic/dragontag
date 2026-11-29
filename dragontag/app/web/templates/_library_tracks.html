@@ -1,6 +1,6 @@
 {% macro sort_header(col, label) -%}
   {% set next_dir = "desc" if (sort == col and dir == "asc") else "asc" %}
-  <a href="?folder_id={{ folder_id or '' }}&q={{ q | urlencode }}&page=1&page_size={{ page_size }}&sort={{ col }}&dir={{ next_dir }}"
+  <a href="/library?folder_id={{ folder_id or '' }}&amp;q={{ q | urlencode }}&amp;page=1&amp;page_size={{ page_size }}&amp;sort={{ col }}&amp;dir={{ next_dir }}"
      class="hover:text-white">
     {{ label }}{% if sort == col %} {% if dir == "asc" %}↑{% else %}↓{% endif %}{% endif %}
   </a>
@@ -8,95 +8,104 @@
 
 {% if tracks %}
 <div class="overflow-x-auto">
-<table class="w-full text-sm table-fixed">
-  <colgroup>
-    <col style="width:24px">
-    <col style="width:48px">
-    <col style="width:24px">
-    <col style="width:24%">
-    <col style="width:18%">
-    <col style="width:18%">
-    <col style="width:48px">
-    <col style="width:64px">
-    <col>
-    <col style="width:32px">
-  </colgroup>
-  <thead>
-    <tr class="text-left text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]">
-      <th class="pb-2 pr-2"></th>
-      <th class="pb-2 pr-2">{{ sort_header("track", "#") }}</th>
-      <th class="pb-2 pr-1 w-6">E</th>
-      <th class="pb-2 pr-2">{{ sort_header("title", "Title") }}</th>
-      <th class="pb-2 pr-2">{{ sort_header("artist", "Artist") }}</th>
-      <th class="pb-2 pr-2">{{ sort_header("album", "Album") }}</th>
-      <th class="pb-2 pr-2">{{ sort_header("disc", "Disc") }}</th>
-      <th class="pb-2 pr-2">{{ sort_header("duration", "Dur") }}</th>
-      <th class="pb-2">{{ sort_header("path", "Path") }}</th>
-      <th class="pb-2 w-8"></th>
-    </tr>
-  </thead>
-  <tbody>
+  <table class="w-full min-w-[48rem] text-sm table-fixed">
+    <colgroup>
+      <col style="width:32px">
+      <col style="width:48px">
+      <col style="width:24px">
+      <col style="width:24%">
+      <col style="width:18%">
+      <col style="width:18%">
+      <col style="width:48px">
+      <col style="width:64px">
+      <col>
+      <col style="width:32px">
+    </colgroup>
+    <thead>
+      <tr class="text-left text-[10px] uppercase tracking-widest text-[#8a8a8a] border-b border-[#1f1f1f]">
+        <th class="pb-2 pr-2"><span class="sr-only">select</span></th>
+        <th class="pb-2 pr-2">{{ sort_header("track", "#") }}</th>
+        <th class="pb-2 pr-1"><span class="sr-only">explicit</span></th>
+        <th class="pb-2 pr-2">{{ sort_header("title", "Title") }}</th>
+        <th class="pb-2 pr-2">{{ sort_header("artist", "Artist") }}</th>
+        <th class="pb-2 pr-2">{{ sort_header("album", "Album") }}</th>
+        <th class="pb-2 pr-2">{{ sort_header("disc", "Disc") }}</th>
+        <th class="pb-2 pr-2">{{ sort_header("duration", "Duration") }}</th>
+        <th class="pb-2">{{ sort_header("path", "Path") }}</th>
+        <th class="pb-2"><span class="sr-only">actions</span></th>
+      </tr>
+    </thead>
+    <tbody>
     {% for t in tracks %}
-    <tr class="border-b border-[#141414] hover:bg-[#0d0d0d]">
-      <td class="py-1.5 pr-2 overflow-hidden">
-        <input type="checkbox" name="track_ids" value="{{ t.id }}">
-      </td>
-      <td class="py-1.5 pr-2 text-[#5a5a5a] overflow-hidden">{{ t.track_num or "—" }}</td>
-      <td class="py-1.5 pr-1 overflow-hidden">{% if t.advisory == 1 %}<span class="text-xs px-1 text-[#ffb4b4] border border-[#5a3a3a]">E</span>{% endif %}</td>
-      <td class="py-1.5 pr-2 truncate">
-        <a href="#" class="text-white hover:underline" title="{{ t.title or '' }} — click to edit tags"
-           hx-get="/library/tracks/{{ t.id }}/edit" hx-target="#track-modal-root" hx-swap="innerHTML">{{ t.title or "—" }}</a>
-      </td>
-      <td class="py-1.5 pr-2 text-[#cfcfcf] truncate" title="{{ t.artist or '' }}">{{ t.artist or "—" }}</td>
-      <td class="py-1.5 pr-2 text-[#8a8a8a] truncate" title="{{ t.album or '' }}">{{ t.album or "—" }}</td>
-      <td class="py-1.5 pr-2 text-[#5a5a5a] overflow-hidden">{{ t.disc_num or "—" }}</td>
-      <td class="py-1.5 pr-2 text-[#8a8a8a] overflow-hidden">
-        {% if t.duration %}{{ "%.0f"|format(t.duration // 60) }}:{{ "%02.0f"|format(t.duration % 60) }}{% else %}—{% endif %}
-      </td>
-      <td class="py-1.5 text-[#5a5a5a] text-xs truncate" title="{{ t.path }}">{{ t.path }}</td>
-      <td class="py-1.5 text-right">
-        {# Uses the external #track-delete-form (see library.html) because a
-           nested form inside the retag form would be invalid HTML. #}
-        <button type="submit" form="track-delete-form"
-                formaction="/library/tracks/{{ t.id }}/delete"
-                onclick="return confirm('Remove this entry from the library list? The DB row is deleted — the file on disk is NOT touched. A re-scan will re-add it if the file still exists.');"
-                title="Remove from library list (file is not touched)"
-                class="text-[#5a5a5a] hover:text-[#ffb4b4] text-sm leading-none">&times;</button>
-      </td>
-    </tr>
+      {% set track_url = "/library?folder_id=" ~ (folder_id or "") ~ "&q=" ~ (q | urlencode) ~ "&page=" ~ page ~ "&page_size=" ~ page_size ~ "&sort=" ~ sort ~ "&dir=" ~ dir ~ "&track_id=" ~ t.id %}
+      {% set edit_url = "/library/tracks/" ~ t.id ~ "/edit?folder_id=" ~ (folder_id or "") ~ "&q=" ~ (q | urlencode) ~ "&page=" ~ page ~ "&page_size=" ~ page_size ~ "&sort=" ~ sort ~ "&dir=" ~ dir %}
+      <tr class="border-b border-[#242424] hover:bg-[#0d0d0d]">
+        <td class="py-2 pr-2">
+          <input type="checkbox" name="track_ids" value="{{ t.id }}" aria-label="Select {{ t.title or t.path }}">
+        </td>
+        <td class="py-2 pr-2 text-[#8a8a8a]">{{ t.track_num or "—" }}</td>
+        <td class="py-2 pr-1">{% if t.advisory == 1 %}<span class="text-xs px-1 text-[#ffb4b4] border border-[#5a3a3a]" aria-label="Explicit">E</span>{% endif %}</td>
+        <td class="py-2 pr-2 truncate">
+          <a href="{{ track_url }}" class="text-white hover:underline"
+             title="{{ t.title or '' }} — inspect track"
+             hx-get="{{ edit_url }}" hx-target="#track-inspector" hx-swap="innerHTML"
+             hx-push-url="{{ track_url }}">
+            {{ t.title or "—" }}
+          </a>
+        </td>
+        <td class="py-2 pr-2 text-[#cfcfcf] truncate" title="{{ t.artist or '' }}">{{ t.artist or "—" }}</td>
+        <td class="py-2 pr-2 text-[#8a8a8a] truncate" title="{{ t.album or '' }}">{{ t.album or "—" }}</td>
+        <td class="py-2 pr-2 text-[#8a8a8a]">{{ t.disc_num or "—" }}</td>
+        <td class="py-2 pr-2 text-[#8a8a8a]">
+          {% if t.duration %}{{ "%.0f"|format(t.duration // 60) }}:{{ "%02.0f"|format(t.duration % 60) }}{% else %}—{% endif %}
+        </td>
+        <td class="py-2 text-[#8a8a8a] text-xs truncate" title="{{ t.path }}">{{ t.path }}</td>
+        <td class="py-2 text-right">
+          <button type="submit" form="track-delete-form"
+                  formaction="/library/tracks/{{ t.id }}/delete"
+                  onclick="return confirm('Remove this entry from the library index? The file on disk will not be touched.');"
+                  aria-label="Remove {{ t.title or t.path }} from the library index"
+                  title="Remove index entry; keep the file"
+                  class="min-h-11 min-w-11 text-[#8a8a8a] hover:text-[#ffb4b4]">
+            &times;
+          </button>
+        </td>
+      </tr>
     {% endfor %}
-  </tbody>
-</table>
+    </tbody>
+  </table>
 </div>
 
-<div class="flex items-center justify-between mt-3 text-xs text-[#5a5a5a]">
+<div class="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs text-[#8a8a8a]">
   <div>
     Showing {{ ((page - 1) * page_size) + 1 }}–{{ ((page - 1) * page_size) + tracks|length }} of {{ total }}
   </div>
   <div class="flex items-center gap-3">
-    <label class="flex items-center gap-1">
-      per page
-      <select onchange="window.location.search = new URLSearchParams({...Object.fromEntries(new URLSearchParams(window.location.search)), page_size: this.value, page: 1}).toString()"
-              class="bg-black border border-[#2a2a2a] px-1 py-0.5 text-[#cfcfcf]">
+    <label class="flex min-h-11 items-center gap-1">
+      <span>Tracks per page</span>
+      <select aria-label="Tracks per page"
+              onchange="window.location.href='/library?folder_id={{ folder_id or '' }}&q={{ q | urlencode }}&page=1&page_size=' + encodeURIComponent(this.value) + '&sort={{ sort }}&dir={{ dir }}'"
+              class="min-h-11 bg-black border border-[#2a2a2a] px-2 text-[#cfcfcf]">
         {% for ps in page_sizes %}
         <option value="{{ ps }}" {% if ps == page_size %}selected{% endif %}>{{ ps }}</option>
         {% endfor %}
       </select>
     </label>
     {% if total_pages > 1 %}
-    <div class="flex items-center gap-1">
-      {% set base = "?folder_id=" ~ (folder_id or '') ~ "&q=" ~ (q | urlencode) ~ "&page_size=" ~ page_size ~ "&sort=" ~ sort ~ "&dir=" ~ dir %}
+    <nav aria-label="Track pages" class="flex items-center gap-1">
       {% if page > 1 %}
-      <a href="{{ base }}&page={{ page - 1 }}" class="px-2 py-0.5 border border-[#2a2a2a] hover:text-white">◂ prev</a>
+      <a href="/library?folder_id={{ folder_id or '' }}&amp;q={{ q | urlencode }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}&amp;sort={{ sort }}&amp;dir={{ dir }}"
+         class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Previous</a>
       {% endif %}
-      <span class="px-2 text-[#cfcfcf]">{{ page }} / {{ total_pages }}</span>
+      <span class="px-2" aria-current="page">{{ page }} / {{ total_pages }}</span>
       {% if page < total_pages %}
-      <a href="{{ base }}&page={{ page + 1 }}" class="px-2 py-0.5 border border-[#2a2a2a] hover:text-white">next ▸</a>
+      <a href="/library?folder_id={{ folder_id or '' }}&amp;q={{ q | urlencode }}&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}&amp;sort={{ sort }}&amp;dir={{ dir }}"
+         class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Next</a>
       {% endif %}
-    </div>
+    </nav>
     {% endif %}
   </div>
 </div>
 {% else %}
-<p class="text-[#8a8a8a] text-sm">No tracks found.</p>
+<p class="py-4 text-sm text-[#8a8a8a]" role="status">No tracks match this search.</p>
 {% endif %}

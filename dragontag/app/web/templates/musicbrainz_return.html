@@ -2,9 +2,17 @@
 {% block title %}Record MusicBrainz return â€” dragontag{% endblock %}
 {% block content %}
 <div class="max-w-xl mx-auto">
+  <a href="/review/{{ job.id }}/contribute?mode={{ contribution.mode }}&amp;contribution_id={{ contribution.id }}&amp;page={{ return_page|urlencode }}&amp;page_size={{ return_page_size|urlencode }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="text-xs text-[#8a8a8a] hover:text-white">&larr; contribution</a>
   <h2 class="font-bold text-lg mb-3">Record MusicBrainz return</h2>
+  <ol aria-label="MusicBrainz contribution steps" class="grid grid-cols-2 sm:grid-cols-4 gap-1 mb-4 text-[10px]">
+    {% for step in ['Draft', 'Check for duplicates', 'Review decisions', 'Open MusicBrainz editor', 'Record result', 'Verify', 'Apply locally'] %}
+    <li {% if loop.index == 5 %}aria-current="step"{% endif %} class="border p-2 {% if loop.index < 5 %}border-[#242424] text-[#c7f0c7]{% elif loop.index == 5 %}border-[#4a4326] text-[#f2e5b5]{% else %}border-[#242424] text-[#5a5a5a]{% endif %}">
+      <span class="block text-[#5a5a5a]">{{ loop.index }}.</span>{{ step }}
+    </li>
+    {% endfor %}
+  </ol>
   <p class="text-sm text-[#8a8a8a] mb-4">This GET page has not changed local state. Confirm the returned identifier with the POST below.</p>
-  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/result" class="border border-[#242424] p-4">
+  <form method="post" action="/review/{{ job.id }}/contribution/{{ contribution.id }}/result?mode={{ contribution.mode|urlencode }}&amp;page={{ return_page }}&amp;page_size={{ return_page_size }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="border border-[#242424] p-4">
     <label class="text-sm text-[#8a8a8a]">Release MBID
       <input name="release_mbid" value="{{ release_mbid }}" class="block w-full mt-1 bg-black border border-[#2a2a2a] text-white px-2 py-1">
     </label>

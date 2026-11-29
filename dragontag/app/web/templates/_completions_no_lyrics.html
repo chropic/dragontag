@@ -15,15 +15,15 @@
       <td class="py-1.5 pr-3 text-[#cfcfcf]">{{ t.artist or "?" }}</td>
       <td class="py-1.5 pr-3 text-[#8a8a8a]">{{ t.album or "?" }}</td>
       <td class="py-1.5 text-right whitespace-nowrap">
-        <a href="/library?q={{ (t.title or '') | urlencode }}" class="text-xs text-[#cfcfcf] hover:underline mr-2">library</a>
+        <a href="/library?folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or '') | urlencode }}" class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline mr-2">Open track search</a>
         <form method="post" action="/library/tracks/{{ t.id }}/fetch-lyrics" class="inline">
-          <input type="hidden" name="next" value="/completions">
-          <button class="text-xs px-2 py-0.5 border border-[#2a2a2a] text-[#8a8a8a] hover:text-white hover:border-[#3a3a3a]">fetch lyrics</button>
+          <input type="hidden" name="next" value="/completions?section=no-lyrics&amp;page={{ page }}&amp;page_size={{ page_size }}">
+          <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch lyrics</button>
         </form>
       </td>
     </tr>
   {% else %}
-    <tr><td class="py-3 text-xs text-[#8a8a8a]" colspan="4">Every indexed track has lyrics. 🎤</td></tr>
+    <tr><td class="py-3 text-xs text-[#8a8a8a]" colspan="4">Every indexed track has lyrics.</td></tr>
   {% endfor %}
   </tbody>
 </table>

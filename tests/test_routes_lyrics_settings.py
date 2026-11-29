@@ -1,4 +1,6 @@
 """The lyrics settings form round-trips quality tiers and fallback sources."""
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -68,3 +70,49 @@ def test_lyrics_controls_save_and_unchecked_boxes_clear(client, monkeypatch):
         assert settings().lyrics_skip_existing is False
     finally:
         store().update(before)
+
+
+def test_settings_page_has_all_controls_and_section_index(client):
+    response = client.get("/settings")
+    assert response.status_code == 200
+    html = response.text
+    assert 'href="/settings" aria-current="page"' in html
+
+    for section in (
+        "Ingest &amp; identification", "Lyrics &amp; artwork",
+        "Tag formatting &amp; genres", "File naming &amp; folders",
+        "Scan filters", "Integrations", "System &amp; time zone",
+    ):
+        assert section in html
+
+    expected_names = {
+        "acoustid_enabled", "score_threshold", "network_timeout_seconds",
+        "fingerprint_timeout_seconds", "watcher_enabled", "watcher_settle_seconds",
+        "watcher_ignore_patterns_raw", "dry_run", "lyrics_enabled",
+        "lyrics_fetch_native", "lyrics_fetch_synced", "lyrics_fetch_unsynced",
+        "lyrics_fallback_providers", "lyrics_skip_existing",
+        "cover_allow_release_group_fallback", "cover_min_overwrite_pixels",
+        "format_title_case", "format_fix_qualifiers", "format_grammar_correct",
+        "format_grammar_fix_allcaps", "format_grammar_fix_contractions",
+        "format_grammar_fix_possessives", "format_grammar_fix_punct_spacing",
+        "genre_whitelist_enabled", "genre_limit", "genre_casing",
+        "sep_ARTIST", "sep_album_artist", "sep_ARTISTS", "sep_ARTISTSORT",
+        "sep_ALBUMARTISTSORT", "sep_GENRE", "sep_LABEL", "sep_ISRC",
+        "sep_COMPOSER", "sep_CONDUCTOR", "sep_LYRICIST", "sep_ARRANGER",
+        "skip_fields", "filename_template_single", "filename_template_multidisc",
+        "multidisc_folder_template", "folder_artist_split_separators",
+        "fold_edition_suffixes", "quarantine_path", "scan_filter_patterns_raw",
+        "scan_exclude_dirs_raw", "scan_exclude_files_raw", "replaygain_tool_path",
+        "webhook_url", "webhook_on_done", "webhook_on_error",
+        "musicbrainz_server", "musicbrainz_user_agent", "max_recent_changes",
+        "log_verbosity", "timezone",
+    }
+    controls = re.findall(r"<(?:input|select|textarea)\b([^>]*)>", html)
+    names = {match.group(1) for attrs in controls if (match := re.search(r'\bname="([^"]+)"', attrs))}
+    assert expected_names <= names
+    assert not any(re.search(r"\bdisabled(?:\s|=|$)", attrs) for attrs in controls)
+
+    assert 'href="#ingest-identification"' in html
+    assert 'href="/backup/download"' in html
+    assert 'action="/backup/restore"' in html
+    assert "replaces the current database and configuration" in html

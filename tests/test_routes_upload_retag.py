@@ -26,7 +26,9 @@ def _toast(resp):
 
 
 def test_bulk_retag_empty_path_is_toast_not_422(client):
-    r = client.post("/library/bulk-retag", data={"source_path": ""})
+    r = client.post(
+        "/library/bulk-retag", data={"source_path": ""}, headers={"HX-Request": "true"}
+    )
     assert r.status_code == 204                       # not a 422 validation page
     assert _toast(r)["level"] == "error"
     assert "folder path" in _toast(r)["message"].lower()
@@ -34,7 +36,7 @@ def test_bulk_retag_empty_path_is_toast_not_422(client):
 
 def test_bulk_retag_missing_field_does_not_422(client):
     # No source_path field at all — previously a hard 422 before the handler.
-    r = client.post("/library/bulk-retag", data={})
+    r = client.post("/library/bulk-retag", data={}, headers={"HX-Request": "true"})
     assert r.status_code == 204
     assert _toast(r)["level"] == "error"
 
@@ -48,13 +50,19 @@ def test_bulk_retag_valid_path_queues(client, tmp_path):
 
 
 def test_upload_unsupported_file_is_error_toast(client):
-    r = client.post("/upload", files={"files": ("notes.txt", b"hello", "text/plain")})
+    r = client.post(
+        "/upload", files={"files": ("notes.txt", b"hello", "text/plain")},
+        headers={"HX-Request": "true"},
+    )
     assert r.status_code == 204
     t = _toast(r)
     assert t["level"] == "error" and "Rejected" in t["message"]
 
 
 def test_upload_empty_file_is_error_toast(client):
-    r = client.post("/upload", files={"files": ("song.flac", b"", "audio/flac")})
+    r = client.post(
+        "/upload", files={"files": ("song.flac", b"", "audio/flac")},
+        headers={"HX-Request": "true"},
+    )
     assert r.status_code == 204
     assert _toast(r)["level"] == "error"

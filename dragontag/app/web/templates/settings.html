@@ -2,518 +2,464 @@
 {% block title %}dragontag | Settings{% endblock %}
 
 {% macro hint(text) -%}
-<p class="text-[11px] text-[#5a5a5a] mt-0.5 leading-snug">{{ text }}</p>
+<p class="mt-1 text-sm leading-relaxed text-[#A6B0A6]">{{ text }}</p>
 {%- endmacro %}
 
 {% block content %}
-<div class="max-w-2xl mx-auto">
-<div class="flex items-center gap-2 mb-4">
-  <span class="text-[#c7f0c7]">&#9656;</span>
-  <h2 class="font-bold text-lg">settings</h2>
-</div>
-<form method="post" action="/settings" class="space-y-4 text-sm"
-      x-data="settingsForm()" x-init="init()"
-      @input="dirty = true" @change="dirty = true" @submit="dirty = false">
+<div class="mx-auto max-w-5xl space-y-5">
+  <header class="space-y-2">
+    <h1 class="text-xl font-bold">Settings</h1>
+    <p class="text-sm text-[#A6B0A6]">Configure how dragontag identifies, tags, and organizes your library.</p>
+  </header>
 
-  {# Sticky save button: follows the user down the page, glows red while
-     there are unsaved changes. #}
-  {# The inline offset intentionally overrides the existing compiled top-[56px]
-     utility: it leaves room for the shared progress status chip (44–76px). #}
-  <div class="fixed top-[56px] right-4 z-40 flex items-center gap-3 pointer-events-none" style="top: 5.5rem">
-    <span class="text-xs text-[#ffb4b4]" x-show="dirty" x-cloak>unsaved changes</span>
-    {% if saved %}<span class="text-[#c7f0c7] text-sm" x-show="!dirty">✓ saved</span>{% endif %}
-    <button class="pointer-events-auto px-4 py-2 font-semibold transition-all duration-300 border"
-            :class="dirty
-              ? 'bg-[#ffb4b4] text-black border-[#ffb4b4] shadow-[0_0_14px_rgba(255,90,90,0.9)] animate-pulse'
-              : 'bg-[#0c0e0c] text-[#c7f0c7] border-[#335533] hover:bg-[#0f140f]'">[ save settings ]</button>
-  </div>
+  <nav aria-label="Settings sections" class="dt-panel p-4">
+    <h2 class="dt-label mb-3 text-base">Section index</h2>
+    <div class="flex flex-wrap gap-2">
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#ingest-identification">Ingest &amp; identification</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#lyrics-artwork">Lyrics &amp; artwork</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#tag-formatting">Tag formatting &amp; genres</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#file-layout">File naming &amp; folders</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#scan-filters">Scan filters</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#integrations">Integrations</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#system-timezone">System &amp; time zone</a>
+    </div>
+  </nav>
 
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-    <span class="dt-label">identification</span>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="acoustid_enabled" {% if settings.acoustid_enabled %}checked{% endif %}>
-        Enable AcoustID fingerprint fallback
-      </label>
-      {{ hint("If MusicBrainz text search returns no usable match, dragontag falls back to acoustic fingerprinting via AcoustID/fpcalc. Requires an AcoustID API key. Slower but catches mislabeled files.") }}
+  <form method="post" action="/settings" class="space-y-5"
+        x-data="settingsForm()" x-init="init()"
+        @input="dirty = true" @change="dirty = true" @submit="dirty = false">
+    <div class="sticky top-2 z-10 flex min-h-14 items-center justify-end gap-3 border border-[#657065] bg-[#151915] px-3">
+      <span class="text-base text-[#FFB4B4]" x-show="dirty" x-cloak aria-live="polite">Unsaved changes</span>
+      {% if saved %}<span class="text-base text-[#C7F0C7]" x-show="!dirty">Settings saved</span>{% endif %}
+      <button type="submit" class="min-h-11 border border-[#657065] bg-[#0B0D0B] px-4 text-base font-semibold text-[#E8EEE8] hover:bg-[#242a24]">Save settings</button>
     </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Auto-apply threshold</span>
-        <input type="number" name="score_threshold" step="0.01" min="0" max="1"
-               value="{{ settings.score_threshold }}"
-               class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
-      </label>
-      {{ hint("Jobs scoring at or above this value are tagged automatically. Below this, files land in the Review queue for manual confirmation. 0.85 is a balanced default — raise toward 0.95 for stricter auto-apply, lower toward 0.7 for faster throughput.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Network timeout (seconds)</span>
-        <input type="number" name="network_timeout_seconds" step="0.5" min="1"
-               value="{{ settings.network_timeout_seconds }}"
-               class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
-      </label>
-      {{ hint("Per-request timeout for outbound MusicBrainz, AcoustID, and lyric-provider calls. Bounds a half-open connection so a stalled network can't hang the ingest worker indefinitely. 15s is a sensible default; raise it on a slow link.") }}
-    </div>
-    <div>
-      <label class="block"><span class="text-[#8a8a8a]">Fingerprint timeout (seconds)</span>
-        <input type="number" name="fingerprint_timeout_seconds" step="1" min="1" value="{{ settings.fingerprint_timeout_seconds }}" class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
-      </label>
-      {{ hint("Hard limit for the local fpcalc process. A corrupt audio file cannot hold the ingest worker forever.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="watcher_enabled" {% if settings.watcher_enabled %}checked{% endif %}>
-        Watch drop folder for new files
-      </label>
-      {{ hint("Automatically enqueue any new audio file that appears in /drop. Disable if you only want manual uploads or scheduled bulk re-tags.") }}
-    </div>
-    <div>
-      <label class="block"><span class="text-[#8a8a8a]">Watcher settle seconds</span>
-        <input type="number" name="watcher_settle_seconds" step="0.5" min="0.5" value="{{ settings.watcher_settle_seconds }}" class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
-      </label>
-      <label class="block mt-2"><span class="text-[#8a8a8a]">Watcher ignore patterns (one per line)</span>
-        <textarea name="watcher_ignore_patterns_raw" rows="3" class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white text-xs focus:outline-none">{{ settings.watcher_ignore_patterns | join('\n') }}</textarea>
-      </label>
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="lyrics_enabled" {% if settings.lyrics_enabled %}checked{% endif %}>
-        Fetch lyrics during tagging
-      </label>
-      {{ hint("Tries LiriQo's Apple Music lyrics first, favoring native word/character timing. Timings are embedded as TTML (and ID3 SYLT where supported) alongside readable lyrics; selected providers are used only as fallbacks. The explicit-content classifier sets the advisory flag.") }}
-    </div>
-    <div class="space-y-2">
-      <span class="text-[#8a8a8a]">Accept lyric quality</span>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="lyrics_fetch_native" {% if settings.lyrics_fetch_native %}checked{% endif %}>
-        Native word / character timing
-      </label>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="lyrics_fetch_synced" {% if settings.lyrics_fetch_synced %}checked{% endif %}>
-        Line-synced lyrics
-      </label>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="lyrics_fetch_unsynced" {% if settings.lyrics_fetch_unsynced %}checked{% endif %}>
-        Plain text
-      </label>
-      {{ hint("Disable lower tiers to prefer a timing level over a more complete but less precisely synced result. If every accepted tier misses, no replacement is made.") }}
-    </div>
-    <div>
-      <span class="text-[#8a8a8a]">Fallback providers</span>
-      <div class="grid grid-cols-2 gap-2 mt-1">
-        {% for provider_id, provider_name in lyrics_fallback_options %}
-        <label class="flex items-center gap-2">
-          <input type="checkbox" name="lyrics_fallback_providers" value="{{ provider_id }}"
-                 {% if provider_id in settings.lyrics_fallback_providers %}checked{% endif %}>
-          {{ provider_name }}
-        </label>
-        {% endfor %}
-      </div>
-      {{ hint("Apple Music is always tried first. If it misses the selected quality tiers, enabled fallbacks are tried in the order shown here. LRCLIB stays enabled by default for existing installations.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="lyrics_skip_existing" {% if settings.lyrics_skip_existing %}checked{% endif %}>
-        Skip tracks that already have embedded lyrics
-      </label>
-      {{ hint("Also preserves embedded lyrics and their timing when a full re-tag clears and rewrites the file's tags.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="cover_allow_release_group_fallback" {% if settings.cover_allow_release_group_fallback %}checked{% endif %}>
-        Allow release-group cover fallback
-      </label>
-      {{ hint("When a specific release has no cover in the Cover Art Archive, fall back to the release-group cover. That image is shared across every edition in the group, so enabling this can apply the same art to different releases. Off by default to prevent cover bleed.") }}
-    </div>
-    <div>
-      <label class="block"><span class="text-[#8a8a8a]">Minimum cover overwrite pixels</span>
-        <input type="number" name="cover_min_overwrite_pixels" min="1" value="{{ settings.cover_min_overwrite_pixels }}" class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
-      </label>
-      {{ hint("A smaller downloaded cover cannot overwrite a hand-curated album cover.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">ReplayGain tool path</span>
-        <input name="replaygain_tool_path" value="{{ settings.replaygain_tool_path }}"
-               placeholder="(auto-discover)"
-               class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white text-sm focus:outline-none">
-      </label>
-      {{ hint("Absolute path to the rsgain (or loudgain) binary. Leave blank to auto-discover on PATH and in common install dirs. Set this when the tool is installed somewhere non-standard.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="dry_run" {% if settings.dry_run %}checked{% endif %}>
-        Dry-run mode (global)
-      </label>
-      {{ hint("When on, the pipeline identifies and assembles tags but never writes to disk or moves files. Every job lands in Review so you can inspect changes before applying.") }}
-    </div>
-  </div>
 
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-    <span class="dt-label">smart formatting</span>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="format_title_case" {% if settings.format_title_case %}checked{% endif %}>
-        Convert title, album, artist to Title Case
-      </label>
-      {{ hint("Applies music-aware Title Case: capitalizes the first and last word and any non-article/preposition. Existing all-caps acronyms (DJ, NYC) are preserved.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="format_fix_qualifiers" {% if settings.format_fix_qualifiers %}checked{% endif %}>
-        Wrap trailing qualifiers in parentheses
-      </label>
-      {{ hint("Rewrites bare trailing qualifiers like \"Song Live\" or \"Track - Remix\" into the parenthesized form \"Song (Live)\" / \"Track (Remix)\". Works on Intro, Outro, Acoustic, Demo, Remix, Edit, Version, etc.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="format_grammar_correct" {% if settings.format_grammar_correct %}checked{% endif %}>
-        Grammar correction
-      </label>
-      {{ hint("Master switch for grammar correction. The sub-rules below only run when this is on; uncheck individual rules to disable just that fix.") }}
-    </div>
-    <div class="ml-6 mt-1 space-y-2 text-xs text-[#cfcfcf]">
+    <section id="ingest-identification" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">Ingest &amp; identification</h2>
       <div>
-        <label class="flex items-center gap-2">
-          <input type="checkbox" name="format_grammar_fix_allcaps" {% if settings.format_grammar_fix_allcaps %}checked{% endif %}>
-          De-shout ALL-CAPS strings (≥60% upper → Title Case)
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="acoustid_enabled" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.acoustid_enabled %}checked{% endif %}>
+          Enable AcoustID fingerprint fallback
         </label>
-        {{ hint("\"I DONT LIKE PEOPLES SHIT\" → \"I Don't Like People's Shit\". Acronyms in mixed-case strings are preserved.") }}
+        {{ hint("If MusicBrainz text search finds no usable match, dragontag can try acoustic fingerprinting via AcoustID and fpcalc. It needs an AcoustID API key and takes longer, but can identify mislabeled files.") }}
       </div>
       <div>
-        <label class="flex items-center gap-2">
-          <input type="checkbox" name="format_grammar_fix_contractions" {% if settings.format_grammar_fix_contractions %}checked{% endif %}>
-          Insert apostrophes into contractions
-        </label>
-        {{ hint("DONT → don't, CANT → can't, IM → I'm, YOURE → you're, etc. Casing of the source word is preserved.") }}
+        <label class="block text-base" for="score_threshold">Auto-apply threshold</label>
+        <input id="score_threshold" type="number" name="score_threshold" step="0.01" min="0" max="1"
+               value="{{ settings.score_threshold }}" class="mt-1 min-h-11 w-full max-w-xs border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("Jobs scoring at or above this value are tagged automatically. Lower-scoring files go to Review. 0.85 is a balanced default; raise it for stricter auto-apply.") }}
       </div>
       <div>
-        <label class="flex items-center gap-2">
-          <input type="checkbox" name="format_grammar_fix_possessives" {% if settings.format_grammar_fix_possessives %}checked{% endif %}>
-          Insert apostrophes into possessives
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="watcher_enabled" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.watcher_enabled %}checked{% endif %}>
+          Watch the drop folder for new files
         </label>
-        {{ hint("Conservative rewrite for a small allow-list (people, men, women, world, god, …). \"PEOPLES SHIT\" → \"people's shit\". Plurals like CATS are left alone.") }}
+        {{ hint("Automatically enqueue supported audio files as they arrive in /drop. Turn this off if you only want manual imports or scheduled work.") }}
       </div>
-      <div>
-        <label class="flex items-center gap-2">
-          <input type="checkbox" name="format_grammar_fix_punct_spacing" {% if settings.format_grammar_fix_punct_spacing %}checked{% endif %}>
-          Normalize spacing around punctuation
-        </label>
-        {{ hint("Strips spaces before .,;:!? and ensures exactly one space after them. Collapses double spaces.") }}
-      </div>
-    </div>
-  </div>
-
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-    <span class="dt-label">filename templates</span>
-
-    <!-- Token palette -->
-    <div class="flex flex-wrap gap-1 mb-1" x-data>
-      {% for tok in ['{track:02d}', '{disc}', '{title}', '{artist}', '{ext}', '{tracktotal}', '{disctotal}'] %}
-      <button type="button"
-              class="px-2 py-0.5 bg-[#131313] border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]"
-              onclick="insertToken(event, '{{ tok }}')">{{ tok }}</button>
-      {% endfor %}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Single disc</span>
-        <input id="tpl_single" name="filename_template_single" value="{{ settings.filename_template_single }}"
-               class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-      </label>
-      {{ hint("Filename pattern used for albums with only one disc. Available tokens: {track}, {track:02d}, {disc}, {title}, {artist}, {ext}, {tracktotal}, {disctotal}.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Multi-disc (inside Disc N folder)</span>
-        <input id="tpl_multi" name="filename_template_multidisc" value="{{ settings.filename_template_multidisc }}"
-               class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-      </label>
-      {{ hint("Filename pattern used for tracks on multi-disc releases, written inside the per-disc subfolder.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Multi-disc folder name</span>
-        <input id="tpl_discfolder" name="multidisc_folder_template" value="{{ settings.multidisc_folder_template }}"
-               class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-      </label>
-      {{ hint("Folder name pattern wrapping each disc of a multi-disc release. {disc} expands to the 1-based disc number.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Artist-folder split separators</span>
-        <input name="folder_artist_split_separators" value="{{ settings.folder_artist_split_separators }}"
-               placeholder="(empty)"
-               class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-      </label>
-      {{ hint("Characters on which a multi-artist album-artist is reduced to its first artist for the folder name (e.g. \"&,;\" files \"A & B\" under \"A\"). Empty (default) keeps the full credit, so \"Tyler, The Creator\" stays intact. Setting \"&,;\" is recommended if you see separate folders for collaborations (\"Bladee & Ecco2K\" apart from \"Bladee\") and want them filed under the first artist. \"feat./ft./featuring\" guests are always stripped; slashes are never split, so \"AC/DC\" and \"A//B\" stay combined.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="fold_edition_suffixes" {% if settings.fold_edition_suffixes %}checked{% endif %}>
-        Fold edition suffixes onto existing album folders
-      </label>
-      {{ hint("When on (default), a file tagged \"Afraid - Single\" or \"Afraid (Deluxe)\" reuses an existing \"Afraid\" album folder instead of creating a suffixed twin next to it — the same convergence already applied to case/punctuation variants. The Cleanup action can merge any historical twins on disk. Off = keep the album tag's exact spelling as its own folder.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Cleanup quarantine folder</span>
-        <input name="quarantine_path" value="{{ settings.quarantine_path }}"
-               placeholder="(default: <library>/.dragontag-trash)"
-               class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-      </label>
-      {{ hint("Absolute path where the Cleanup action moves dead folders and leftover non-audio files (nothing is ever deleted; audio is never quarantined). Leave blank to use <library>/.dragontag-trash. Must be an absolute path when set.") }}
-    </div>
-    <!-- Live preview -->
-    <div class="text-xs text-[#8a8a8a] space-y-0.5">
-      <div>Single disc: <code id="tpl_preview" class="text-[#c7f0c7]"></code></div>
-      <div>Multi-disc: <code id="tpl_preview_multi" class="text-[#c7f0c7]"></code></div>
-    </div>
-  </div>
-
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label">genre options</span>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="genre_whitelist_enabled" {% if settings.genre_whitelist_enabled %}checked{% endif %}>
-        Filter genres against canonical list
-      </label>
-      {{ hint("MusicBrainz genres are community tags, so junk like \"billboard top 100\" or \"seen live\" can outrank real genres. When on, tags are matched against a vendored list of ~1500 real genres; if none match, non-junk tags are kept as a fallback. Turn off to write raw MB tags.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Max genres (0 = no limit)</span>
-        <input type="number" name="genre_limit" min="0" value="{{ settings.genre_limit }}"
-               class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-24 focus:outline-none">
-      </label>
-      {{ hint("Caps how many GENRE values are written per track. MusicBrainz often returns long tail genres; 3 keeps things tidy.") }}
-    </div>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Genre casing</span>
-        <select name="genre_casing" class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-          <option value="title" {% if settings.genre_casing == "title" %}selected{% endif %}>Title Case</option>
-          <option value="lower" {% if settings.genre_casing == "lower" %}selected{% endif %}>lowercase</option>
-          <option value="as-is" {% if settings.genre_casing == "as-is" %}selected{% endif %}>as-is (raw MB tags)</option>
-        </select>
-      </label>
-      {{ hint("Title Case = \"Indie Rock\". lowercase = \"indie rock\". as-is = whatever MusicBrainz returns. Most players display Title Case best.") }}
-    </div>
-  </div>
-
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label">multi-value separators</span>
-    <p class="text-xs text-[#8a8a8a]">Joiner inserted between values for multi-valued tags. Vorbis players differ in how they split; // survives most readers, ; is the MusicBrainz convention for IDs.</p>
-    <div class="grid grid-cols-2 gap-2">
-      {% set sep = settings.separators %}
-      <label class="text-[#8a8a8a]">ARTIST <input name="sep_ARTIST" value="{{ sep.ARTIST }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">album_artist <input name="sep_album_artist" value="{{ sep.album_artist }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">ARTISTS <input name="sep_ARTISTS" value="{{ sep.ARTISTS }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">ARTISTSORT <input name="sep_ARTISTSORT" value="{{ sep.ARTISTSORT }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">ALBUMARTISTSORT <input name="sep_ALBUMARTISTSORT" value="{{ sep.ALBUMARTISTSORT }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">GENRE <input name="sep_GENRE" value="{{ sep.GENRE }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">LABEL <input name="sep_LABEL" value="{{ sep.LABEL }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">ISRC <input name="sep_ISRC" value="{{ sep.ISRC }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">COMPOSER <input name="sep_COMPOSER" value="{{ sep.COMPOSER }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">CONDUCTOR <input name="sep_CONDUCTOR" value="{{ sep.CONDUCTOR }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">LYRICIST <input name="sep_LYRICIST" value="{{ sep.LYRICIST }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-      <label class="text-[#8a8a8a]">ARRANGER <input name="sep_ARRANGER" value="{{ sep.ARRANGER }}" class="p-1 bg-black border border-[#2a2a2a] text-white w-24 ml-2 focus:outline-none"></label>
-    </div>
-  </div>
-
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label">skip fields</span>
-    <p class="text-xs text-[#8a8a8a]">Checked fields will not be written to audio files.</p>
-    {% set skipped = settings.skip_fields %}
-    {% set skip_field_tips = {
-      "acoustid_id": "AcoustID fingerprint UUID from acoustic identification. Lets other tools match the file without re-fingerprinting.",
-      "arranger": "Arranger credits from MusicBrainz work relationships (mostly classical/jazz).",
-      "artist_sort": "Sort-name variant of the artist (\"Beatles, The\"). Players use it for alphabetical ordering.",
-      "album_artist_sort": "Sort-name variant of the album artist, used for library ordering.",
-      "barcode": "Release barcode (UPC/EAN). Identifies the exact physical/digital edition.",
-      "catalog_number": "Record-label catalog number of the release (e.g. \"COL 480114 2\").",
-      "compilation": "iTunes-style flag marking various-artists compilations so players group them correctly.",
-      "composers": "Composer credits (mostly classical; also songwriting credits on pop releases).",
-      "conductor": "Conductor credits from MusicBrainz relationships.",
-      "disc": "Disc number within a multi-disc release.",
-      "disc_total": "Total number of discs in the release.",
-      "genres": "GENRE values derived from MusicBrainz community tags (filtered and capped per the Genre options).",
-      "isrcs": "International Standard Recording Codes — per-recording industry identifiers used for royalties/streaming matching.",
-      "labels": "Record label name(s) that issued the release.",
-      "language": "Language of the release's track listing (ISO code, e.g. eng).",
-      "lyricist": "Lyricist credits from MusicBrainz relationships.",
-      "lyrics": "Readable lyrics stored in the file's native lyric field.",
-      "lyrics_ttml": "Timed lyric markup preserving word/character timing for compatible readers.",
-      "mb_album_artist_ids": "MusicBrainz artist ID(s) of the album artist. Skipping MB IDs makes exact re-identification harder later.",
-      "mb_album_id": "MusicBrainz release ID — the strongest key for re-identifying the exact edition later. Also used by cover fetch.",
-      "mb_artist_ids": "MusicBrainz artist ID(s) of the track artist(s).",
-      "mb_release_group_id": "MusicBrainz release-group ID — groups all editions of the same album.",
-      "mb_releasetrack_id": "MusicBrainz track ID specific to this release's track list.",
-      "mb_track_id": "MusicBrainz recording ID — identifies the recording across all releases.",
-      "media": "Medium format of the release (CD, Vinyl, Digital Media …).",
-      "original_date": "Earliest release date of the release group — the album's true first release, not this edition's.",
-      "original_year": "Year portion of the original date. Many players sort by it.",
-      "release_country": "Country this edition was released in.",
-      "release_status": "Official / Promotion / Bootleg status of the release.",
-      "release_type": "Release-group type: Album, Single, EP, Compilation … Drives the foldering templates.",
-      "script": "Writing script of the track listing (Latn, Cyrl …).",
-      "track_total": "Total number of tracks on this disc."
-    } %}
-    <div class="space-y-2">
-      {% for field_name, field_tip in skip_field_tips.items() %}
-      <div>
-        <label class="flex items-center gap-2">
-          <input type="checkbox" name="skip_fields" value="{{ field_name }}"
-                 {% if field_name in skipped %}checked{% endif %}>
-          <code class="text-xs text-[#cfcfcf]">{{ field_name }}</code>
-        </label>
-        {{ hint(field_tip) }}
-      </div>
-      {% endfor %}
-    </div>
-  </div>
-
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label">webhook notifications</span>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Webhook URL (Discord or generic)</span>
-        <div class="flex gap-2 mt-1">
-          <input name="webhook_url" value="{{ settings.webhook_url }}" placeholder="https://discord.com/api/webhooks/..."
-                 class="flex-1 p-1.5 bg-black border border-[#2a2a2a] text-white text-xs focus:outline-none">
-          <button type="button"
-                  hx-post="/settings/test-webhook"
-                  hx-target="#webhook-test-result"
-                  hx-swap="innerHTML"
-                  class="px-3 py-1 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:border-[#3a3a3a]">test</button>
+      <details class="border-t border-[#465046] pt-3">
+        <summary class="min-h-11 cursor-pointer py-2 text-base text-[#E8EEE8]">Advanced ingest controls</summary>
+        <div class="space-y-4 pt-3">
+          <div>
+            <label class="block text-base" for="network_timeout_seconds">Network timeout (seconds)</label>
+            <input id="network_timeout_seconds" type="number" name="network_timeout_seconds" step="0.5" min="1"
+                   value="{{ settings.network_timeout_seconds }}" class="mt-1 min-h-11 w-full max-w-xs border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            {{ hint("Per-request limit for MusicBrainz, AcoustID, and lyric-provider calls. A finite timeout keeps a stalled connection from holding up ingest.") }}
+          </div>
+          <div>
+            <label class="block text-base" for="fingerprint_timeout_seconds">Fingerprint timeout (seconds)</label>
+            <input id="fingerprint_timeout_seconds" type="number" name="fingerprint_timeout_seconds" step="1" min="1"
+                   value="{{ settings.fingerprint_timeout_seconds }}" class="mt-1 min-h-11 w-full max-w-xs border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            {{ hint("Hard limit for the local fpcalc process, so a corrupt file cannot hold the ingest worker indefinitely.") }}
+          </div>
+          <div>
+            <label class="block text-base" for="watcher_settle_seconds">Watcher settle time (seconds)</label>
+            <input id="watcher_settle_seconds" type="number" name="watcher_settle_seconds" step="0.5" min="0.5"
+                   value="{{ settings.watcher_settle_seconds }}" class="mt-1 min-h-11 w-full max-w-xs border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            {{ hint("Wait this long after a file stops changing before the watcher queues it.") }}
+          </div>
+          <div>
+            <label class="block text-base" for="watcher_ignore_patterns_raw">Watcher ignore patterns (one per line)</label>
+            <textarea id="watcher_ignore_patterns_raw" name="watcher_ignore_patterns_raw" rows="3"
+                      class="mt-1 w-full border border-[#657065] bg-[#0B0D0B] p-3 text-base">{{ settings.watcher_ignore_patterns | join('\n') }}</textarea>
+          </div>
+          <div>
+            <label class="flex min-h-11 items-center gap-3 text-base">
+              <input type="checkbox" name="dry_run" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.dry_run %}checked{% endif %}>
+              Global dry-run mode
+            </label>
+            {{ hint("When enabled, dragontag identifies files and prepares tags but does not write files or move them. Results go to Review for inspection.") }}
+          </div>
         </div>
-        <span id="webhook-test-result" class="text-xs mt-1 block"></span>
-      </label>
-      {{ hint("HTTP POST endpoint that receives a Discord-compatible embed on job events. Discord webhook URLs work directly; other targets see a generic JSON payload.") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="webhook_on_done" {% if settings.webhook_on_done %}checked{% endif %}>
-        Notify on successful job completion
-      </label>
-      {{ hint("Fire the webhook each time a job reaches 'done' (auto-apply or after review).") }}
-    </div>
-    <div>
-      <label class="flex items-center gap-2">
-        <input type="checkbox" name="webhook_on_error" {% if settings.webhook_on_error %}checked{% endif %}>
-        Notify on pipeline errors
-      </label>
-      {{ hint("Fire the webhook each time a job transitions to 'error'. Useful for catching MB or filesystem failures.") }}
-    </div>
-    <div class="pt-2 border-t border-[#1f1f1f]">
-      <label class="block"><span class="text-[#8a8a8a]">MusicBrainz server</span>
-        <input name="musicbrainz_server" value="{{ settings.musicbrainz_server }}" class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white text-xs focus:outline-none">
-      </label>
-      <label class="block mt-2"><span class="text-[#8a8a8a]">MusicBrainz user agent</span>
-        <input name="musicbrainz_user_agent" value="{{ settings.musicbrainz_user_agent }}" class="mt-1 w-full p-1.5 bg-black border border-[#2a2a2a] text-white text-xs focus:outline-none">
-      </label>
-      {{ hint("Advanced identification endpoint settings. Use the official server and a truthful user agent unless you operate a compatible local mirror.") }}
-    </div>
-  </div>
+      </details>
+    </section>
 
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-    <span class="dt-label">maintenance</span>
-    <div>
-      <label class="block">
-        <span class="text-[#8a8a8a]">Legacy audit retention setting (audit is permanent)</span>
-        <input type="number" name="max_recent_changes" min="0" value="{{ settings.max_recent_changes }}"
-               class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
-      </label>
-      {{ hint("Change and contribution audit records are permanent. This legacy value is retained for compatibility and no longer prunes history.") }}
-    </div>
-    <div x-data="{ v: {{ settings.log_verbosity }} }">
-      <span class="text-[#8a8a8a]">Log verbosity</span>
-      <div class="flex items-center gap-3 mt-1">
-        <input type="range" name="log_verbosity" min="0" max="4" step="1" x-model="v" class="w-48">
-        <span class="text-xs text-[#c7f0c7]"
-              x-text="['0 — Silent','1 — Errors','2 — Warnings','3 — Info','4 — Debug'][v]"></span>
+    <section id="lyrics-artwork" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">Lyrics &amp; artwork</h2>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="lyrics_enabled" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.lyrics_enabled %}checked{% endif %}>
+          Fetch lyrics during tagging
+        </label>
+        {{ hint("Tries LiriQo's Apple Music lyrics first, then selected fallback providers. Timed lyrics are stored alongside readable lyrics where the format supports them.") }}
       </div>
-      {{ hint("Controls how much dragontag writes to the container logs. 0 = silent, 1 = errors only, 2 = warnings, 3 = info (default), 4 = debug. Applied immediately on save.") }}
-    </div>
-  </div>
+      <fieldset class="space-y-2">
+        <legend class="text-base">Accept lyric quality</legend>
+        <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="lyrics_fetch_native" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.lyrics_fetch_native %}checked{% endif %}>Native word / character timing</label>
+        <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="lyrics_fetch_synced" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.lyrics_fetch_synced %}checked{% endif %}>Line-synced lyrics</label>
+        <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="lyrics_fetch_unsynced" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.lyrics_fetch_unsynced %}checked{% endif %}>Plain text</label>
+        {{ hint("Disable lower tiers to prefer more precise timing. If no accepted tier is found, existing lyrics are not replaced.") }}
+      </fieldset>
+      <fieldset class="space-y-2">
+        <legend class="text-base">Fallback providers</legend>
+        <div class="grid gap-x-4 sm:grid-cols-2">
+          {% for provider_id, provider_name in lyrics_fallback_options %}
+          <label class="flex min-h-11 items-center gap-3 text-base">
+            <input type="checkbox" name="lyrics_fallback_providers" value="{{ provider_id }}" class="h-4 w-4 accent-[#C7F0C7]"
+                   {% if provider_id in settings.lyrics_fallback_providers %}checked{% endif %}>
+            {{ provider_name }}
+          </label>
+          {% endfor %}
+        </div>
+        {{ hint("Apple Music is always tried first. Enabled fallbacks run in the order shown if it misses the accepted quality tiers.") }}
+      </fieldset>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="lyrics_skip_existing" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.lyrics_skip_existing %}checked{% endif %}>
+          Preserve tracks that already have embedded lyrics
+        </label>
+        {{ hint("Also preserves their lyrics and timing when a full re-tag rewrites the file's tags.") }}
+      </div>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="cover_allow_release_group_fallback" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.cover_allow_release_group_fallback %}checked{% endif %}>
+          Allow release-group cover fallback
+        </label>
+        {{ hint("Uses shared release-group art when an exact edition has no cover. Because that art can differ from the edition, this is off by default.") }}
+      </div>
+      <div>
+        <label class="block text-base" for="cover_min_overwrite_pixels">Minimum cover overwrite pixels</label>
+        <input id="cover_min_overwrite_pixels" type="number" name="cover_min_overwrite_pixels" min="1"
+               value="{{ settings.cover_min_overwrite_pixels }}" class="mt-1 min-h-11 w-full max-w-xs border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("A smaller downloaded cover cannot overwrite a hand-curated album cover.") }}
+      </div>
+    </section>
 
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3">
-    <span class="dt-label">time zone</span>
-    {% if tz_env_locked %}
-    <p class="text-xs text-[#8a8a8a]">
-      Locked to the container's <code class="text-[#cfcfcf]">TZ</code> environment variable:
-      <code class="text-[#c7f0c7]">{{ tz_current }}</code>.
-    </p>
-    {{ hint("Set via Docker (e.g. environment: TZ=America/New_York in compose.yml). Remove the TZ variable from the container to enable the in-app override below instead.") }}
-    {% else %}
-    <label class="block">
-      <span class="text-[#8a8a8a]">Display time zone</span>
-      <select name="timezone" class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white focus:outline-none">
-        <option value="" {% if not settings.timezone %}selected{% endif %}>UTC (default)</option>
-        {% for z in tz_choices %}
-        <option value="{{ z }}" {% if settings.timezone == z %}selected{% endif %}>{{ z }}</option>
+    <section id="tag-formatting" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">Tag formatting &amp; genres</h2>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="format_title_case" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_title_case %}checked{% endif %}>
+          Convert title, album, and artist to Title Case
+        </label>
+        {{ hint("Uses music-aware casing: first and last words and non-articles are capitalized; existing all-caps acronyms are preserved.") }}
+      </div>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="format_fix_qualifiers" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_fix_qualifiers %}checked{% endif %}>
+          Wrap trailing qualifiers in parentheses
+        </label>
+        {{ hint('For example, "Song Live" becomes "Song (Live)".') }}
+      </div>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="format_grammar_correct" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_grammar_correct %}checked{% endif %}>
+          Enable grammar correction
+        </label>
+        {{ hint("Master switch for the optional correction rules below.") }}
+      </div>
+      <details class="border-t border-[#465046] pt-3">
+        <summary class="min-h-11 cursor-pointer py-2 text-base text-[#E8EEE8]">Advanced grammar rules</summary>
+        <div class="space-y-2 pt-3">
+          <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="format_grammar_fix_allcaps" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_grammar_fix_allcaps %}checked{% endif %}>De-shout ALL-CAPS strings (60% or more uppercase)</label>
+          <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="format_grammar_fix_contractions" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_grammar_fix_contractions %}checked{% endif %}>Insert apostrophes into common contractions</label>
+          <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="format_grammar_fix_possessives" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_grammar_fix_possessives %}checked{% endif %}>Insert apostrophes into known possessives</label>
+          <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="format_grammar_fix_punct_spacing" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.format_grammar_fix_punct_spacing %}checked{% endif %}>Normalize spacing around punctuation</label>
+        </div>
+      </details>
+
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="genre_whitelist_enabled" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.genre_whitelist_enabled %}checked{% endif %}>
+          Filter genres against the canonical list
+        </label>
+        {{ hint('Filters noisy MusicBrainz community tags such as "seen live". If none match, non-junk tags remain as a fallback.') }}
+      </div>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <label class="block text-base" for="genre_limit">Maximum genres (0 = no limit)
+          <input id="genre_limit" type="number" name="genre_limit" min="0" value="{{ settings.genre_limit }}"
+                 class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        </label>
+        <label class="block text-base" for="genre_casing">Genre casing
+          <select id="genre_casing" name="genre_casing" class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            <option value="title" {% if settings.genre_casing == "title" %}selected{% endif %}>Title Case</option>
+            <option value="lower" {% if settings.genre_casing == "lower" %}selected{% endif %}>lowercase</option>
+            <option value="as-is" {% if settings.genre_casing == "as-is" %}selected{% endif %}>as-is (raw MusicBrainz tags)</option>
+          </select>
+        </label>
+      </div>
+      <details class="border-t border-[#465046] pt-3">
+        <summary class="min-h-11 cursor-pointer py-2 text-base text-[#E8EEE8]">Advanced tag write controls</summary>
+        <div class="space-y-4 pt-3">
+          <fieldset class="space-y-2">
+            <legend class="text-base">Multi-value separators</legend>
+            <p class="text-sm text-[#A6B0A6]">Joiner inserted between values in a multi-valued tag. Vorbis players differ; <code>//</code> survives many readers and <code>;</code> is common for IDs.</p>
+            {% set sep = settings.separators.model_dump() %}
+            <div class="grid gap-3 sm:grid-cols-2">
+              {% for key, label in [
+                ("ARTIST", "ARTIST"), ("album_artist", "album_artist"), ("ARTISTS", "ARTISTS"),
+                ("ARTISTSORT", "ARTISTSORT"), ("ALBUMARTISTSORT", "ALBUMARTISTSORT"),
+                ("GENRE", "GENRE"), ("LABEL", "LABEL"), ("ISRC", "ISRC"),
+                ("COMPOSER", "COMPOSER"), ("CONDUCTOR", "CONDUCTOR"), ("LYRICIST", "LYRICIST"),
+                ("ARRANGER", "ARRANGER")
+              ] %}
+              <label class="flex min-h-11 items-center justify-between gap-3 text-base">
+                <span>{{ label }}</span>
+                <input name="sep_{{ key }}" value="{{ sep[key] }}" class="min-h-11 w-28 border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+              </label>
+              {% endfor %}
+            </div>
+          </fieldset>
+          <fieldset class="space-y-2">
+            <legend class="text-base">Skip fields</legend>
+            <p class="text-sm text-[#A6B0A6]">Checked fields are omitted from audio files.</p>
+            {% set skipped = settings.skip_fields %}
+            {% set skip_field_tips = {
+              "acoustid_id": "AcoustID fingerprint UUID from acoustic identification. Lets other tools match the file without re-fingerprinting.",
+              "arranger": "Arranger credits from MusicBrainz work relationships (mostly classical/jazz).",
+              "artist_sort": "Sort-name variant of the artist (\"Beatles, The\"). Players use it for alphabetical ordering.",
+              "album_artist_sort": "Sort-name variant of the album artist, used for library ordering.",
+              "barcode": "Release barcode (UPC/EAN). Identifies the exact physical/digital edition.",
+              "catalog_number": "Record-label catalog number of the release (e.g. \"COL 480114 2\").",
+              "compilation": "iTunes-style flag marking various-artists compilations so players group them correctly.",
+              "composers": "Composer credits (mostly classical; also songwriting credits on pop releases).",
+              "conductor": "Conductor credits from MusicBrainz relationships.",
+              "disc": "Disc number within a multi-disc release.",
+              "disc_total": "Total number of discs in the release.",
+              "genres": "GENRE values derived from MusicBrainz community tags (filtered and capped per the Genre options).",
+              "isrcs": "International Standard Recording Codes — per-recording industry identifiers used for royalties/streaming matching.",
+              "labels": "Record label name(s) that issued the release.",
+              "language": "Language of the release's track listing (ISO code, e.g. eng).",
+              "lyricist": "Lyricist credits from MusicBrainz relationships.",
+              "lyrics": "Readable lyrics stored in the file's native lyric field.",
+              "lyrics_ttml": "Timed lyric markup preserving word/character timing for compatible readers.",
+              "mb_album_artist_ids": "MusicBrainz artist ID(s) of the album artist. Skipping MB IDs makes exact re-identification harder later.",
+              "mb_album_id": "MusicBrainz release ID — the strongest key for re-identifying the exact edition later. Also used by cover fetch.",
+              "mb_artist_ids": "MusicBrainz artist ID(s) of the track artist(s).",
+              "mb_release_group_id": "MusicBrainz release-group ID — groups all editions of the same album.",
+              "mb_releasetrack_id": "MusicBrainz track ID specific to this release's track list.",
+              "mb_track_id": "MusicBrainz recording ID — identifies the recording across all releases.",
+              "media": "Medium format of the release (CD, Vinyl, Digital Media …).",
+              "original_date": "Earliest release date of the release group — the album's true first release, not this edition's.",
+              "original_year": "Year portion of the original date. Many players sort by it.",
+              "release_country": "Country this edition was released in.",
+              "release_status": "Official / Promotion / Bootleg status of the release.",
+              "release_type": "Release-group type: Album, Single, EP, Compilation … Drives the foldering templates.",
+              "script": "Writing script of the track listing (Latn, Cyrl …).",
+              "track_total": "Total number of tracks on this disc."
+            } %}
+            <div class="grid gap-x-4 sm:grid-cols-2">
+              {% for field_name, field_tip in skip_field_tips.items() %}
+              <div>
+                <label class="flex min-h-11 items-center gap-3 text-base">
+                  <input type="checkbox" name="skip_fields" value="{{ field_name }}" class="h-4 w-4 accent-[#C7F0C7]"
+                         {% if field_name in skipped %}checked{% endif %}>
+                  <code>{{ field_name }}</code>
+                </label>
+                {{ hint(field_tip) }}
+              </div>
+              {% endfor %}
+            </div>
+          </fieldset>
+        </div>
+      </details>
+    </section>
+
+    <section id="file-layout" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">File naming &amp; folders</h2>
+      <div class="flex flex-wrap gap-2" aria-label="Insert a filename token">
+        {% for tok in ['{track:02d}', '{disc}', '{title}', '{artist}', '{ext}', '{tracktotal}', '{disctotal}'] %}
+        <button type="button" class="min-h-11 border border-[#657065] px-3 text-base text-[#E8EEE8] hover:bg-[#242a24]"
+                onclick="insertToken('{{ tok }}')">{{ tok }}</button>
         {% endfor %}
-      </select>
-    </label>
-    {{ hint("Controls how timestamps (changes, jobs, dashboard) are displayed. No TZ environment variable is set on the container, so this in-app override applies. Setting TZ on the container takes precedence and locks this field.") }}
-    {% endif %}
-  </div>
+      </div>
+      <div>
+        <label class="block text-base" for="tpl_single">Single-disc filename</label>
+        <input id="tpl_single" name="filename_template_single" value="{{ settings.filename_template_single }}"
+               class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("Available tokens: {track}, {track:02d}, {disc}, {title}, {artist}, {ext}, {tracktotal}, and {disctotal}.") }}
+      </div>
+      <div>
+        <label class="block text-base" for="tpl_multi">Multi-disc filename</label>
+        <input id="tpl_multi" name="filename_template_multidisc" value="{{ settings.filename_template_multidisc }}"
+               class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("Used inside each disc folder for multi-disc releases.") }}
+      </div>
+      <div>
+        <label class="block text-base" for="tpl_discfolder">Multi-disc folder name</label>
+        <input id="tpl_discfolder" name="multidisc_folder_template" value="{{ settings.multidisc_folder_template }}"
+               class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("{disc} expands to the 1-based disc number.") }}
+      </div>
+      <div class="space-y-2 border-t border-[#465046] pt-3">
+            <label class="block text-base" for="folder_artist_split_separators">Artist-folder split separators</label>
+        <input id="folder_artist_split_separators" name="folder_artist_split_separators" value="{{ settings.folder_artist_split_separators }}"
+               placeholder="Leave empty to keep the full credit"
+               class="min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint('Characters used to reduce a multi-artist album artist to its first artist for the folder name. Empty keeps full credits; "&,;" is a common choice for collaborations. feat./ft./featuring guests are always stripped, and slashes are never split.') }}
+        <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="fold_edition_suffixes" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.fold_edition_suffixes %}checked{% endif %}>
+          Fold edition suffixes onto existing album folders
+        </label>
+        {{ hint('Reuses an existing base folder for editions such as "Album - Single" or "Album (Deluxe)" instead of creating a twin.') }}
+      </div>
+      <div>
+        <label class="block text-base" for="quarantine_path">Cleanup quarantine folder</label>
+        <input id="quarantine_path" name="quarantine_path" value="{{ settings.quarantine_path }}"
+               placeholder="Default: <library>/.dragontag-trash"
+               class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("Absolute path for dead folders and leftover non-audio files moved by Cleanup. Nothing is deleted and audio is never quarantined. Leave blank for the default location.") }}
+      </div>
+      <div class="space-y-1 text-base text-[#A6B0A6]" aria-live="polite">
+        <p>Single-disc preview: <code id="tpl_preview" class="break-all text-[#C7F0C7]"></code></p>
+        <p>Multi-disc preview: <code id="tpl_preview_multi" class="break-all text-[#C7F0C7]"></code></p>
+      </div>
+    </section>
 
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3 text-sm">
-    <span class="dt-label">scan filters</span>
-    <p class="text-xs text-[#8a8a8a]">
-      Files matching any filter pattern (regex on filename), inside an excluded directory,
-      or listed as an excluded file are silently skipped by the watcher, library scanner,
-      and bulk re-tag. One entry per line. Files moved back to their original directory
-      from the Changes page are added to the excluded files automatically.
-    </p>
-    <div>
-      <label class="block text-[#8a8a8a] mb-1">File filter patterns (regex, matched against filename)</label>
-      <textarea name="scan_filter_patterns_raw" rows="4"
-                class="w-full text-xs p-2 bg-black border border-[#2a2a2a] text-[#cfcfcf] resize-y focus:outline-none"
-                placeholder="\.ini$&#10;Thumbs\.db$&#10;\.DS_Store$">{{ settings.scan_filter_patterns | join('\n') }}</textarea>
-      {{ hint("Regex patterns matched against the filename. E.g. \\.ini$ excludes all .ini files, Thumbs\\.db$ excludes Thumbs.db. One pattern per line.") }}
-    </div>
-    <div>
-      <label class="block text-[#8a8a8a] mb-1">Excluded directories (absolute paths)</label>
-      <textarea name="scan_exclude_dirs_raw" rows="4"
-                class="w-full text-xs p-2 bg-black border border-[#2a2a2a] text-[#cfcfcf] resize-y focus:outline-none"
-                placeholder="/library/My Private Folder&#10;/library/Non-Music">{{ settings.scan_exclude_dirs | join('\n') }}</textarea>
-      {{ hint("Absolute directory paths to skip entirely — files inside are never scanned or ingested. One path per line.") }}
-    </div>
-    <div>
-      <label class="block text-[#8a8a8a] mb-1">Excluded files (absolute paths)</label>
-      <textarea name="scan_exclude_files_raw" rows="4"
-                class="w-full text-xs p-2 bg-black border border-[#2a2a2a] text-[#cfcfcf] resize-y focus:outline-none"
-                placeholder="/drop/keep-me.flac">{{ settings.scan_exclude_files | join('\n') }}</textarea>
-      {{ hint("Individual files to skip. Populated automatically when a file is moved back from the Changes page so it isn't immediately re-ingested; you can also add or remove paths by hand. One path per line.") }}
-    </div>
-    <button type="submit" form="clear-scan-filters-form"
-            class="px-3 py-1 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:border-[#3a3a3a]">clear all scan filters</button>
-  </div>
+    <section id="scan-filters" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">Scan filters</h2>
+      <p class="text-base leading-relaxed text-[#A6B0A6]">
+        Matching files and paths are skipped by the watcher, library scanner, and bulk re-tag.
+        Enter one item per line. Files moved back to their original directory from Change History
+        are added to the excluded-file list automatically.
+      </p>
+      <div>
+        <label class="block text-base" for="scan_filter_patterns_raw">File filter patterns (regular expressions matched against filenames)</label>
+        <textarea id="scan_filter_patterns_raw" name="scan_filter_patterns_raw" rows="4"
+                  class="mt-1 w-full border border-[#657065] bg-[#0B0D0B] p-3 text-base"
+                  placeholder="\.ini$&#10;Thumbs\.db$&#10;\.DS_Store$">{{ settings.scan_filter_patterns | join('\n') }}</textarea>
+        {{ hint('For example, \\.ini$ excludes .ini files. Enter one regular expression per line.') }}
+      </div>
+      <div>
+        <label class="block text-base" for="scan_exclude_dirs_raw">Excluded directories (absolute paths)</label>
+        <textarea id="scan_exclude_dirs_raw" name="scan_exclude_dirs_raw" rows="4"
+                  class="mt-1 w-full border border-[#657065] bg-[#0B0D0B] p-3 text-base"
+                  placeholder="/library/Private Folder&#10;/library/Non-Music">{{ settings.scan_exclude_dirs | join('\n') }}</textarea>
+        {{ hint("Directories and everything below them are never scanned or ingested.") }}
+      </div>
+      <div>
+        <label class="block text-base" for="scan_exclude_files_raw">Excluded files (absolute paths)</label>
+        <textarea id="scan_exclude_files_raw" name="scan_exclude_files_raw" rows="4"
+                  class="mt-1 w-full border border-[#657065] bg-[#0B0D0B] p-3 text-base"
+                  placeholder="/drop/keep-me.flac">{{ settings.scan_exclude_files | join('\n') }}</textarea>
+        {{ hint("Individual files to skip. You can edit this list by hand.") }}
+      </div>
+      <button type="submit" form="clear-scan-filters-form"
+              class="min-h-11 border border-[#657065] px-4 text-base text-[#E8EEE8] hover:bg-[#242a24]">Clear all scan filters</button>
+    </section>
 
-</form>
+    <section id="integrations" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">Integrations</h2>
+      <div>
+        <label class="block text-base" for="replaygain_tool_path">ReplayGain tool path</label>
+        <input id="replaygain_tool_path" name="replaygain_tool_path" value="{{ settings.replaygain_tool_path }}"
+               placeholder="Auto-discover on PATH"
+               class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("Absolute path to rsgain or loudgain. Leave blank to auto-discover it on PATH and in common install directories.") }}
+      </div>
+      <fieldset class="space-y-3 border-t border-[#465046] pt-3">
+        <legend class="text-base">Webhook notifications</legend>
+        <div>
+          <label class="block text-base" for="webhook_url">Webhook URL (Discord-compatible or generic endpoint)</label>
+          <div class="mt-1 flex flex-wrap gap-2">
+            <input id="webhook_url" name="webhook_url" value="{{ settings.webhook_url }}"
+                   placeholder="https://discord.com/api/webhooks/..."
+                   class="min-h-11 min-w-0 flex-1 border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            <button type="button" hx-post="/settings/test-webhook" hx-target="#webhook-test-result" hx-swap="innerHTML"
+                    class="min-h-11 border border-[#657065] px-4 text-base hover:bg-[#242a24]">Test webhook</button>
+          </div>
+          <span id="webhook-test-result" class="mt-1 block text-base" aria-live="polite"></span>
+          {{ hint("Discord URLs work directly; other targets receive a generic JSON payload.") }}
+        </div>
+        <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="webhook_on_done" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.webhook_on_done %}checked{% endif %}>Notify on successful job completion</label>
+        <label class="flex min-h-11 items-center gap-3 text-base"><input type="checkbox" name="webhook_on_error" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.webhook_on_error %}checked{% endif %}>Notify on pipeline errors</label>
+      </fieldset>
+      <details class="border-t border-[#465046] pt-3">
+        <summary class="min-h-11 cursor-pointer py-2 text-base text-[#E8EEE8]">Advanced MusicBrainz connection</summary>
+        <div class="space-y-4 pt-3">
+          <div>
+            <label class="block text-base" for="musicbrainz_server">MusicBrainz server</label>
+            <input id="musicbrainz_server" name="musicbrainz_server" value="{{ settings.musicbrainz_server }}"
+                   class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+          </div>
+          <div>
+            <label class="block text-base" for="musicbrainz_user_agent">MusicBrainz user agent</label>
+            <input id="musicbrainz_user_agent" name="musicbrainz_user_agent" value="{{ settings.musicbrainz_user_agent }}"
+                   class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+          </div>
+          {{ hint("Use the official server and a truthful user agent unless you operate a compatible local mirror.") }}
+        </div>
+      </details>
+    </section>
 
-<form id="clear-scan-filters-form" method="post" action="/settings/clear-scan-filters"
-      onsubmit="return confirm('Clear all scan filters? Filter patterns, excluded directories and excluded files will be emptied, and previously skipped files will be picked up again by the watcher and scans.');"></form>
-
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-3 mt-4 text-sm">
-  <span class="dt-label">backup &amp; restore</span>
-  <p class="text-xs text-[#8a8a8a]">
-    A backup is a versioned tarball of the database, settings.json, password hash and AcoustID key.
-    Backups are also kept in <code class="text-[#cfcfcf]">/config/backups</code> (last 10).
-    CLI restore: <code class="text-[#cfcfcf]">python -m dragontag.tools.restore_backup &lt;file&gt;</code>.
-  </p>
-  <a href="/backup/download"
-     class="inline-block px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-sm">[ download backup ]</a>
-  <form method="post" action="/backup/restore" enctype="multipart/form-data"
-        class="flex items-center gap-2 flex-wrap"
-        onsubmit="return confirm('Restore this backup? The current database and settings will be replaced (old files kept as *.pre-restore). A container restart afterwards is recommended.');">
-    <input type="file" name="bundle" accept=".gz,.tar.gz,application/gzip" required class="text-xs text-[#cfcfcf]">
-    <button class="px-3 py-1.5 border border-[#5a3a3a] text-[#ffb4b4] hover:border-[#ffb4b4] text-sm">restore</button>
+    <section id="system-timezone" class="dt-panel space-y-4 p-4 scroll-mt-4">
+      <h2 class="dt-label text-base">System &amp; time zone</h2>
+      <div>
+        <label class="block text-base" for="max_recent_changes">Legacy audit retention value</label>
+        <input id="max_recent_changes" type="number" name="max_recent_changes" min="0" value="{{ settings.max_recent_changes }}"
+               class="mt-1 min-h-11 w-full max-w-xs border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        {{ hint("Change and contribution audit records are permanent. This legacy value is retained for compatibility and no longer prunes history.") }}
+      </div>
+      <div x-data="{ v: {{ settings.log_verbosity }} }">
+        <label class="block text-base" for="log_verbosity">Log verbosity: <output class="text-[#C7F0C7]" x-text="['0 — Silent','1 — Errors','2 — Warnings','3 — Info','4 — Debug'][v]"></output></label>
+        <input id="log_verbosity" type="range" name="log_verbosity" min="0" max="4" step="1" x-model="v" class="mt-2 min-h-11 w-full max-w-md">
+        {{ hint("Controls container logs: 0 silent, 1 errors, 2 warnings, 3 info, 4 debug. Applied immediately on save.") }}
+      </div>
+      {% if tz_env_locked %}
+      <div>
+        <h3 class="text-base">Display time zone</h3>
+        <p class="mt-1 text-base">Locked to the container's <code>TZ</code> environment variable: <code class="text-[#C7F0C7]">{{ tz_current }}</code>.</p>
+        {{ hint("Set TZ in Docker (for example, TZ=America/New_York in compose.yml). Remove that variable to use the in-app override.") }}
+      </div>
+      {% else %}
+      <div>
+        <label class="block text-base" for="timezone">Display time zone</label>
+        <select id="timezone" name="timezone" class="mt-1 min-h-11 w-full max-w-md border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+          <option value="" {% if not settings.timezone %}selected{% endif %}>UTC (default)</option>
+          {% for z in tz_choices %}
+          <option value="{{ z }}" {% if settings.timezone == z %}selected{% endif %}>{{ z }}</option>
+          {% endfor %}
+        </select>
+        {{ hint("Controls displayed timestamps and the timezone used for scheduled cron times. A container TZ variable takes precedence and locks this field.") }}
+      </div>
+      {% endif %}
+    </section>
   </form>
-</div>
+
+  <form id="clear-scan-filters-form" method="post" action="/settings/clear-scan-filters"
+        onsubmit="return confirm('Clear all scan filters? Filter patterns, excluded directories, and excluded files will be emptied, so previously skipped files may be picked up by the watcher and scans.');"></form>
+
+  <section id="backup-restore" class="dt-panel space-y-4 p-4">
+    <h2 class="dt-label text-base">Backup &amp; restore</h2>
+    <p class="text-base leading-relaxed text-[#A6B0A6]">
+      Download a versioned archive of the database and configuration. The last 10 backups are also kept in
+      <code>/config/backups</code>. Restore is separate from saving settings and validates the archive before replacement.
+    </p>
+    <a href="/backup/download" class="inline-flex min-h-11 items-center border border-[#657065] px-4 text-base hover:bg-[#242a24]">Download backup archive</a>
+    <form method="post" action="/backup/restore" enctype="multipart/form-data" class="space-y-3"
+          onsubmit="return confirmRestore(this)">
+      <div>
+        <label class="block text-base" for="restore-bundle">Choose the backup archive to restore</label>
+        <input id="restore-bundle" type="file" name="bundle" accept=".gz,.tar.gz,application/gzip" required
+               class="mt-1 min-h-11 w-full text-base">
+      </div>
+      <p class="text-base leading-relaxed text-[#FFB4B4]">
+        Restore replaces the current database and configuration, including settings and credentials, with the selected archive.
+        Previous files are kept as <code>*.pre-restore</code>; download a backup first if you need to preserve current state.
+        Restore is refused while jobs are active. A container restart afterwards is recommended.
+      </p>
+      <button type="submit" class="min-h-11 border border-[#FFB4B4] px-4 text-base text-[#FFB4B4] hover:bg-[#242a24]">Restore selected archive</button>
+    </form>
+  </section>
 </div>
 
 <script>
@@ -521,8 +467,6 @@
     return {
       dirty: false,
       init() {
-        // Warn before leaving the page with unsaved edits. The submit handler
-        // clears `dirty` first, so saving never triggers the warning.
         window.addEventListener('beforeunload', (e) => {
           if (this.dirty) {
             e.preventDefault();
@@ -533,67 +477,47 @@
     }
   }
 
-  function insertToken(e, token) {
-    const active = document.activeElement;
-    const inputs = [document.getElementById('tpl_single'), document.getElementById('tpl_multi'), document.getElementById('tpl_discfolder')];
-    const target = inputs.includes(active) ? active : inputs[0];
+  function insertToken(token) {
+    const inputs = ['tpl_single', 'tpl_multi', 'tpl_discfolder'].map(id => document.getElementById(id));
+    const target = inputs.includes(document.activeElement) ? document.activeElement : inputs[0];
     const start = target.selectionStart;
     const end = target.selectionEnd;
     target.value = target.value.slice(0, start) + token + target.value.slice(end);
     target.setSelectionRange(start + token.length, start + token.length);
-    target.dispatchEvent(new Event('input', { bubbles: true }));  // mark form dirty
+    target.dispatchEvent(new Event('input', { bubbles: true }));
     updatePreview();
   }
 
-  // Format-spec-aware token renderer matching the backend's str.format-based
-  // render_filename(): {name} or {name:spec}, with 0Nd zero-padding support.
   function fillTokens(tpl, vals) {
     return tpl.replace(/\{(\w+)(?::([^}]+))?\}/g, (match, key, spec) => {
       if (!(key in vals)) return match;
-      const v = vals[key];
-      if (spec) {
-        const m = spec.match(/^0(\d+)d$/);
-        if (m && typeof v === 'number') return String(v).padStart(parseInt(m[1], 10), '0');
-      }
-      return String(v);
+      const value = vals[key];
+      const padding = spec && spec.match(/^0(\d+)d$/);
+      return padding && typeof value === 'number'
+        ? String(value).padStart(Number(padding[1]), '0')
+        : String(value);
     });
   }
 
   function updatePreview() {
     const base = { track: 7, title: 'Song Title', artist: 'Artist Name', ext: 'flac', tracktotal: 12 };
     const single = fillTokens(document.getElementById('tpl_single').value, { ...base, disc: 1, disctotal: 1 });
-    const discVals = { ...base, disc: 2, disctotal: 2 };
-    const discFolder = fillTokens(document.getElementById('tpl_discfolder').value, discVals);
-    const multi = discFolder + '/' + fillTokens(document.getElementById('tpl_multi').value, discVals);
+    const discValues = { ...base, disc: 2, disctotal: 2 };
+    const folder = fillTokens(document.getElementById('tpl_discfolder').value, discValues);
+    const multi = folder + '/' + fillTokens(document.getElementById('tpl_multi').value, discValues);
     document.getElementById('tpl_preview').textContent = single;
     document.getElementById('tpl_preview_multi').textContent = multi;
   }
 
-  ['tpl_single', 'tpl_multi', 'tpl_discfolder'].forEach(id =>
-    document.getElementById(id).addEventListener('input', updatePreview));
+  ['tpl_single', 'tpl_multi', 'tpl_discfolder'].forEach(id => {
+    document.getElementById(id).addEventListener('input', updatePreview);
+  });
   updatePreview();
 
-  // ── Keybindings: alt/option+s saves, space toggles the focused checkbox. ──
-  document.addEventListener('keydown', (e) => {
-    if (e.altKey && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      document.querySelector('form[action="/settings"]').requestSubmit();
-    }
-  });
-  let dtFocusedCheckbox = null;
-  document.addEventListener('mouseover', (e) => {
-    const lbl = e.target.closest('label');
-    if (lbl) {
-      const cb = lbl.querySelector('input[type=checkbox]');
-      if (cb) dtFocusedCheckbox = cb;
-    }
-  });
-  dtKeys.register(' ', () => { if (dtFocusedCheckbox) dtFocusedCheckbox.checked = !dtFocusedCheckbox.checked; });
+  function confirmRestore(form) {
+    const archive = form.elements.bundle.files[0];
+    if (!archive) return false;
+    return confirm(`Restore "${archive.name}"? This replaces the current database and configuration. Previous files are retained as *.pre-restore; active jobs block restore.`);
+  }
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>&#8997;s</b> save</span>
-  <span class="dt-key"><b>space</b> toggle</span>
-  <span class="dt-status-note">{% if settings.dry_run %}dry-run ACTIVE{% else %}live mode{% endif %}</span>
 {% endblock %}

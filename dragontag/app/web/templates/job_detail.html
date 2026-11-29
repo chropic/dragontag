@@ -1,70 +1,67 @@
 {% extends "base.html" %}
 {% block title %}dragontag | Job #{{ job.id }}{% endblock %}
 {% block content %}
-<div class="flex items-center gap-4 mb-4">
-  <a href="/queue" class="text-[#5a5a5a] hover:text-white text-sm">&larr; back</a>
-  {% if job.status.value in ("done", "error", "skipped") %}
-  <form method="post" action="/jobs/{{ job.id }}/requeue" class="inline">
-    <button class="text-sm px-3 py-1 border border-[#2a2a2a] bg-[#0c0c0c] text-[#cfcfcf] hover:border-[#3a3a3a]">[ re-queue ]</button>
-  </form>
+{% set can_requeue = job.kind == "ingest" and job.status.value in ("done", "error", "skipped") %}
+<section class="mx-auto max-w-5xl space-y-4">
+  <header class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex min-w-0 items-center gap-3">
+      <a href="/queue" class="min-h-11 shrink-0 text-sm text-[#8a8a8a] hover:text-white">&larr; Activity</a>
+      <div class="min-w-0">
+        <p class="dt-label">job #{{ job.id }} · {{ job.kind }}</p>
+        <h1 class="break-words text-lg font-bold">{{ job.original_name }}</h1>
+      </div>
+    </div>
+    {% if can_requeue %}
+    <form method="post" action="/jobs/{{ job.id }}/requeue">
+      <button class="min-h-11 border border-[#2a2a2a] px-3 text-sm text-[#cfcfcf] hover:border-[#8a8a8a]">Requeue ingest job</button>
+    </form>
+    {% endif %}
+  </header>
+
+  <section class="dt-panel px-4 py-4" aria-labelledby="job-details-heading">
+    <h2 id="job-details-heading" class="dt-label">job details</h2>
+    <dl class="mt-3 grid grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
+      <dt class="text-[#8a8a8a]">status</dt>
+      <dd class="{% if job.status.value == 'done' %}text-[#c7f0c7]{% elif job.status.value == 'error' %}text-[#ffb4b4]{% elif job.status.value == 'needs_review' %}text-[#f2e5b5]{% else %}text-[#cfcfcf]{% endif %}">{{ job.status.value | replace('_', ' ') }}</dd>
+      <dt class="text-[#8a8a8a]">job ID</dt><dd class="break-all text-[#cfcfcf]">{{ job.id }}</dd>
+      <dt class="text-[#8a8a8a]">type</dt><dd class="break-all text-[#cfcfcf]">{{ job.kind }}</dd>
+      <dt class="text-[#8a8a8a]">score</dt><dd class="text-[#cfcfcf]">{{ "%.3f"|format(job.score) if job.score is not none else "—" }}</dd>
+      <dt class="text-[#8a8a8a]">review reason</dt><dd class="text-[#cfcfcf]">{{ (job.review_reason.value | replace('_', ' ')) if job.review_reason else "—" }}</dd>
+      <dt class="text-[#8a8a8a]">track ID</dt><dd class="break-all text-[#cfcfcf]">{{ job.track_id or "—" }}</dd>
+      <dt class="text-[#8a8a8a]">source path</dt><dd class="break-all text-xs text-[#cfcfcf]">{{ job.source_path }}</dd>
+      <dt class="text-[#8a8a8a]">destination path</dt><dd class="break-all text-xs text-[#cfcfcf]">{{ job.destination_path or "—" }}</dd>
+      <dt class="text-[#8a8a8a]">created</dt><dd class="text-xs text-[#cfcfcf]"><time>{{ format_local(job.created_at) }}</time></dd>
+      <dt class="text-[#8a8a8a]">updated</dt><dd class="text-xs text-[#cfcfcf]"><time>{{ format_local(job.updated_at) }}</time></dd>
+    </dl>
+  </section>
+
+  {% if job.error %}
+  <section class="border border-[#5a3a3a] bg-[#ffb4b4]/10 px-4 py-3" aria-labelledby="job-error-heading">
+    <h2 id="job-error-heading" class="text-sm font-bold text-[#ffb4b4]">Error</h2>
+    <pre class="mt-2 whitespace-pre-wrap break-words text-xs text-[#ffb4b4]">{{ job.error }}</pre>
+  </section>
   {% endif %}
-</div>
 
-<div class="flex items-center gap-2 mb-4">
-  <span class="text-[#c7f0c7]">&#9656;</span>
-  <h2 class="font-bold text-lg truncate">{{ job.original_name }}</h2>
-</div>
+  <section class="dt-panel px-4 py-4" aria-labelledby="job-log-heading">
+    <h2 id="job-log-heading" class="dt-label">log</h2>
+    <pre class="mt-3 whitespace-pre-wrap break-words text-xs text-[#cfcfcf]">{{ job.log }}</pre>
+  </section>
 
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 mb-4">
-  <span class="dt-label">job #{{ job.id }}</span>
-  <dl class="grid grid-cols-[120px_1fr] gap-x-6 gap-y-2 text-sm">
-    <dt class="text-[#8a8a8a]">status</dt>
-    <dd>
-      <span class="
-        {% if job.status.value == 'done' %}text-[#c7f0c7]
-        {% elif job.status.value == 'error' %}text-[#ffb4b4]
-        {% elif job.status.value == 'needs_review' %}text-[#f2e5b5]
-        {% else %}text-[#cfcfcf]{% endif %}">{{ job.status.value }}</span>
-    </dd>
-    <dt class="text-[#8a8a8a]">score</dt><dd class="text-[#cfcfcf]">{{ "%.3f"|format(job.score) if job.score is not none else "—" }}</dd>
-    <dt class="text-[#8a8a8a]">reason</dt><dd class="text-[#cfcfcf]">{{ (job.review_reason.value | replace('_', ' ')) if job.review_reason else "—" }}</dd>
-    <dt class="text-[#8a8a8a]">source</dt><dd class="truncate text-xs text-[#cfcfcf]">{{ job.source_path }}</dd>
-    <dt class="text-[#8a8a8a]">destination</dt><dd class="truncate text-xs text-[#cfcfcf]">{{ job.destination_path or "—" }}</dd>
-  </dl>
-</div>
-
-{% if job.error %}
-<pre class="mb-4 bg-[#ffb4b4]/10 border border-[#5a3a3a] p-3 text-[#ffb4b4] text-xs overflow-auto">{{ job.error }}</pre>
-{% endif %}
-
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 mb-4">
-  <span class="dt-label">log</span>
-  <pre class="text-xs whitespace-pre-wrap text-[#cfcfcf]">{{ job.log }}</pre>
-</div>
-
-{% if job.chosen_tags_json %}
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4">
-  <span class="dt-label">chosen tags</span>
-  <pre class="text-xs overflow-auto text-[#cfcfcf]">{{ job.chosen_tags_json|tojson(indent=2) }}</pre>
-</div>
-{% endif %}
+  {% if job.chosen_tags_json %}
+  <section class="dt-panel px-4 py-4" aria-labelledby="job-tags-heading">
+    <h2 id="job-tags-heading" class="dt-label">chosen tags</h2>
+    <pre class="mt-3 overflow-x-auto whitespace-pre-wrap break-words text-xs text-[#cfcfcf]">{{ job.chosen_tags_json|tojson(indent=2) }}</pre>
+  </section>
+  {% endif %}
+</section>
 
 <script>
-  // ── Keybindings: r requeues this job (if eligible), esc goes back. ──
+  // Escape returns to Activity.
+  {% if can_requeue %}
   dtKeys.register('r', () => {
     const btn = document.querySelector('form[action$="/requeue"] button');
     if (btn) btn.click();
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !e.target.matches('input,textarea,select')) {
-      window.location.href = '/queue';
-    }
-  });
+  {% endif %}
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>r</b> requeue</span>
-  <span class="dt-key"><b>esc</b> back</span>
-  <span class="dt-status-note">job #{{ job.id }} &middot; {{ job.status.value }}</span>
 {% endblock %}

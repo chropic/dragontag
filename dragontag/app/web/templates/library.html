@@ -1,258 +1,184 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Library{% endblock %}
+{% block title %}dragontag | Tracks{% endblock %}
 {% block content %}
-<div class="flex items-center justify-between mb-4">
-  <div class="flex items-center gap-2">
-    <span class="text-[#c7f0c7]">&#9656;</span>
-    <h2 class="font-bold text-lg">library</h2>
+{% set folder_id = active_id %}
+<header class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <div>
+    <h1 class="font-bold text-lg">tracks</h1>
+    <p class="text-xs text-[#8a8a8a]">{{ total }} indexed track{% if total != 1 %}s{% endif %}</p>
   </div>
-  <a href="/library/folders" class="text-xs text-[#cfcfcf] hover:text-white">manage libraries &#8594;</a>
-</div>
+  <nav aria-label="Library pages" class="flex gap-3 text-xs">
+    <a href="/library/tools{% if active_id %}?folder_id={{ active_id }}{% endif %}" class="text-[#cfcfcf] hover:text-white">tools</a>
+    <a href="/library/folders" class="text-[#cfcfcf] hover:text-white">manage folders</a>
+  </nav>
+</header>
 
 {% if not folders %}
-<div class="relative border border-[#242424] bg-[#0a0a0a] p-6 text-[#8a8a8a] text-sm">
-  No libraries configured. <a href="/library/folders" class="text-[#cfcfcf] hover:text-white">Add one.</a>
-</div>
+<section class="border border-[#242424] bg-[#0a0a0a] p-5 text-sm">
+  <p class="text-[#cfcfcf]">No library folders configured.</p>
+  <a href="/library/folders" class="inline-block mt-2 text-[#c7f0c7] hover:underline">Add a library folder</a>
+</section>
 {% else %}
-
-{# Library tabs #}
-<div class="flex gap-2 mb-4 flex-wrap text-xs">
-  {% for f in folders %}
-  <a href="/library?folder_id={{ f.id }}{% if q %}&q={{ q | urlencode }}{% endif %}"
-     class="px-3 py-1.5 border
-            {% if f.id == active_id %}bg-white text-black border-white font-bold
-            {% else %}bg-[#0a0a0a] border-[#2a2a2a] text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]{% endif %}">
-    {{ f.label or f.path }}
-  </a>
-  {% endfor %}
-  <a href="/completions"
-     class="px-3 py-1.5 border bg-[#0e0d08] border-[#4a4326] text-[#f2e5b5] hover:border-[#f2e5b5]"
-     title="Library health: missing tracks, duplicates, lyrics/cover/genre gaps, untagged files, tag problems.">
-    &#9650; completions
-  </a>
-</div>
-
-{# Search #}
-<div class="relative border border-[#242424] bg-[#0a0a0a] p-3 mb-4 flex items-center gap-2">
-  <span class="text-[#5a5a5a] text-sm">/</span>
-  <input
-    type="text"
-    name="q"
-    value="{{ q }}"
-    data-dt-search
-    placeholder="search title, artist, album…"
-    class="w-full bg-transparent border-0 p-0 text-sm text-white placeholder-[#3a3a3a] focus:outline-none"
-    style="box-shadow:none"
-    hx-get="/library/tracks"
-    hx-target="#library-tracks"
-    hx-trigger="input changed delay:300ms"
-    hx-include="[name='folder_id'],[name='page_size'],[name='sort'],[name='dir']">
-  <input type="hidden" name="folder_id" value="{{ active_id }}">
-  <input type="hidden" name="page_size" value="{{ page_size }}">
-  <input type="hidden" name="sort" value="{{ sort }}">
-  <input type="hidden" name="dir" value="{{ dir }}">
-</div>
-
-<div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
-
-  {# Scan library card #}
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label">scan</span>
-    <p class="text-xs text-[#8a8a8a]">Read tags from all files in the selected library and refresh the DB.</p>
-    <form method="post" action="/library/scan">
-      <input type="hidden" name="folder_id" value="{{ active_id }}">
-      <button class="mt-1 px-3 py-1.5 border border-[#2a2a2a] bg-[#0c0c0c] text-[#cfcfcf] hover:border-[#3a3a3a] text-xs">[ scan now ]</button>
-    </form>
+  {% if not folder_available %}
+  <div class="border border-[#4a4326] p-3 mb-3 text-sm text-[#f2e5b5]" role="status">
+    The requested library folder is no longer available. Choose another folder below.
   </div>
+  {% endif %}
 
-  {# Retag card — THE tagging pass. #}
-  <div class="relative border border-[#335533] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label" style="color:#c7f0c7">retag</span>
-    <p class="text-xs text-[#8a8a8a]">The one tagging pass: every file goes through identify → tag → move. Album folders are identified as a unit against a single MusicBrainz release, so albums can't split across editions. Uncertain matches land in the review queue.</p>
-    <form method="post" action="/library/bulk-retag" class="space-y-1"
-          onsubmit="return confirm('Re-tag this library folder? Every file goes through identify → tag → move; uncertain matches go to review.');">
-      <input type="hidden" name="folder_id" value="{{ active_id }}">
-      <label class="block text-xs text-[#8a8a8a]" for="library-retag-mode">Run mode</label>
-      <select id="library-retag-mode" name="dry_run_mode"
-              class="w-full bg-black border border-[#2a2a2a] text-white px-2 py-1.5 text-xs">
-        <option value="default">Use default ({{ 'preview only' if settings.dry_run else 'write changes' }})</option>
-        <option value="preview">Preview only — do not write or move files</option>
-        <option value="write">Write tags and move files</option>
-      </select>
-      <button class="px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ retag ]</button>
-    </form>
-  </div>
+  <nav aria-label="Library folders" class="flex flex-wrap gap-2 mb-4 text-xs">
+    {% for f in folders %}
+    <a href="/library?folder_id={{ f.id }}&amp;q={{ q | urlencode }}&amp;page={{ page }}&amp;page_size={{ page_size }}&amp;sort={{ sort }}&amp;dir={{ dir }}"
+       {% if f.id == active_id %}aria-current="page"{% endif %}
+       class="min-h-11 px-3 py-2 border {% if f.id == active_id %}border-[#c7f0c7] text-[#c7f0c7]{% else %}border-[#2a2a2a] text-[#cfcfcf] hover:text-white{% endif %}">
+      {{ f.label or f.path }}
+    </a>
+    {% endfor %}
+  </nav>
 
-  {# Organize card — move files to match the current templates, nothing else. #}
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 space-y-2">
-    <span class="dt-label">organize</span>
-    <p class="text-xs text-[#8a8a8a]">Move files to their canonical Album Artist/Album paths per the current templates. No re-tagging, no deletion.</p>
-    <form method="post" action="/library/organize"
-          onsubmit="return confirm('Organize this library folder? Files are moved/renamed to match the configured templates.');">
-      <input type="hidden" name="folder_id" value="{{ active_id }}">
-      <button class="mt-1 px-3 py-1.5 border border-[#2a2a2a] bg-[#0c0c0c] text-[#cfcfcf] hover:border-[#3a3a3a] text-xs">[ organize ]</button>
-    </form>
-  </div>
-
-  {# Helpers can be selected together; each becomes an independent background
-     job, so the task runner may execute them concurrently. #}
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 lg:col-span-2">
-    <span class="dt-label">helpers &amp; reports</span>
-    <form method="post" action="/library/actions" class="mt-2">
-    <input type="hidden" name="folder_id" value="{{ active_id }}">
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-      {% for key, label, desc in library_actions %}
-      <label class="flex items-center gap-2 border border-[#1f1f1f] px-2 py-1.5 hover:border-[#3a3a3a] cursor-pointer" title="{{ desc }}">
-        <input type="checkbox" name="action_keys" value="{{ key }}">
-        <span class="text-xs flex-1 text-[#cfcfcf]">{{ label }}</span>
-      </label>
-      {% endfor %}
+  <form id="library-search" method="get" action="/library"
+        class="border border-[#242424] bg-[#0a0a0a] p-3 mb-4 flex items-center gap-2"
+        role="search">
+    <label for="library-query" class="text-[#8a8a8a] text-sm">search</label>
+    <input id="library-query" type="search" name="q" value="{{ q }}" data-dt-search
+           placeholder="title, artist, or album"
+           class="min-h-11 min-w-0 flex-1 bg-transparent border-0 p-0 text-sm text-white placeholder-[#8a8a8a] focus:outline-none"
+           hx-get="/library/tracks" hx-target="#library-tracks" hx-swap="innerHTML"
+           hx-trigger="input changed delay:300ms"
+           hx-include="#library-search-context">
+    <div id="library-search-context">
+      <input type="hidden" name="folder_id" value="{{ active_id or '' }}">
+      <input type="hidden" name="page" value="1">
+      <input type="hidden" name="page_size" value="{{ page_size }}">
+      <input type="hidden" name="sort" value="{{ sort }}">
+      <input type="hidden" name="dir" value="{{ dir }}">
     </div>
-    <button class="mt-3 px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ queue selected ]</button>
-    </form>
+    <button class="min-h-11 px-3 border border-[#2a2a2a] text-[#cfcfcf] hover:text-white">Search</button>
+  </form>
 
-    <form method="post" action="/library/repair-ttml" class="mt-3 border-t border-[#242424] pt-3"
-          onsubmit="return confirm('Check all configured libraries and update affected TTML paragraph starts in place? Protected tracks and excluded files will be skipped.');">
-      <p class="text-xs text-[#8a8a8a]">Repair paragraph start times in embedded TTML and standalone .ttml files across every configured library.</p>
-      <button class="mt-1 px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ repair TTML in all libraries ]</button>
-    </form>
+  <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+    <section id="library-browser" aria-labelledby="tracks-heading"
+             class="{% if open_track %}hidden{% endif %} xl:block min-w-0 border border-[#242424] bg-[#0a0a0a] p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 id="tracks-heading" class="text-xs uppercase tracking-widest text-[#8a8a8a]">track list</h2>
+        <span class="text-xs text-[#8a8a8a]">{{ total }} result{% if total != 1 %}s{% endif %}</span>
+      </div>
+
+      <form method="post" action="/library/retag-selected" id="retag-form"
+            onsubmit="return confirm('Re-tag the selected tracks? This may rewrite tags and move files.');">
+        <input type="hidden" name="folder_id" value="{{ active_id or '' }}">
+        <input type="hidden" name="q" value="{{ q }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="dir" value="{{ dir }}">
+        <input type="hidden" name="select_all_folder" id="select-all-folder" value="">
+        <div class="flex flex-wrap items-center gap-2 mb-3 text-xs" role="group" aria-label="Track selection actions">
+          <label class="flex min-h-11 items-center gap-2 text-[#cfcfcf]">
+            <input type="checkbox" id="select-all" aria-label="Select all tracks on this page">
+            select page
+          </label>
+          <button type="button" id="select-all-folder-button" aria-pressed="false"
+                  class="min-h-11 px-3 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a]">
+            select all in folder
+          </button>
+          <label for="selected-retag-mode" class="text-[#8a8a8a]">mode</label>
+          <select id="selected-retag-mode" name="dry_run_mode"
+                  class="min-h-11 bg-black border border-[#2a2a2a] text-white px-2 text-xs">
+            <option value="default">Default ({{ 'preview only' if settings.dry_run else 'write changes' }})</option>
+            <option value="preview">Preview only</option>
+            <option value="write">Write changes</option>
+          </select>
+          <button type="submit" class="min-h-11 px-3 border border-[#335533] text-[#c7f0c7] hover:bg-[#0f140f]">
+            Re-tag selected
+          </button>
+          <span id="track-selection-count" role="status" aria-live="polite" class="text-[#8a8a8a]">0 selected</span>
+        </div>
+        <div id="library-tracks">
+          {% include "_library_tracks.html" %}
+        </div>
+      </form>
+      <form id="track-delete-form" method="post" action="/library/tracks/0/delete" class="hidden">
+        <input type="hidden" name="folder_id" value="{{ active_id or '' }}">
+        <input type="hidden" name="q" value="{{ q }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <input type="hidden" name="sort" value="{{ sort }}">
+        <input type="hidden" name="dir" value="{{ dir }}">
+      </form>
+    </section>
+
+    <aside id="track-inspector" aria-label="Track details"
+           class="{% if not open_track %}hidden{% endif %} xl:block min-w-0 border border-[#242424] bg-[#0a0a0a] p-3">
+      {% if open_track %}
+        {% with t=open_track, folder_id=active_id %}
+          {% include "_track_edit_modal.html" %}
+        {% endwith %}
+      {% else %}
+      <div class="hidden xl:block py-10 text-center text-sm text-[#8a8a8a]">
+        <p class="text-[#cfcfcf]">Select a track to inspect it.</p>
+        <p class="mt-1">Edit tags, link an album, or identify a match.</p>
+      </div>
+      {% endif %}
+    </aside>
   </div>
-
-  {# Cleanup (apply). The registry "run" button above triggers the safe
-     report-only cleanup; this explicit form adds the confirm-gated
-     apply/quarantine variant. #}
-  <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 lg:col-span-2 space-y-3">
-    <span class="dt-label">cleanup</span>
-    <form method="post" action="/library/cleanup"
-          onsubmit="return this.apply.checked ? confirm('Apply cleanup? Case-twin artist folders and edition-suffix twin album folders will be merged; only byte-identical duplicate covers and dead-folder leftovers move to the quarantine folder (<library>/.dragontag-trash). Nothing is deleted and audio is never quarantined.') : true;">
-      <input type="hidden" name="folder_id" value="{{ active_id }}">
-      <label class="flex items-center gap-2 text-xs text-[#cfcfcf]">
-        <input type="checkbox" name="apply"> Apply (merge twins + quarantine leftovers) — unchecked = report only
-      </label>
-      <button class="mt-2 px-3 py-1 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ run cleanup ]</button>
-    </form>
-  </div>
-
-</div>
-
-{# Track table with checkboxes #}
-<form method="post" action="/library/retag-selected" id="retag-form"
-      onsubmit="return confirm('Re-tag the selected tracks? This may rewrite tags and move files.');">
-<input type="hidden" name="select_all_folder" id="select-all-folder" value="">
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4">
-  <span class="dt-label">tracks</span>
-  <div class="flex items-center gap-3 mb-3 flex-wrap text-xs">
-    <label class="flex items-center gap-2 text-[#8a8a8a]">
-      <input type="checkbox" id="select-all" onchange="toggleAll(this)"> select page
-    </label>
-    <button type="button" id="select-all-folder-button" onclick="selectAllFolder()" aria-pressed="false"
-            class="px-3 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a]">select all in folder</button>
-    <button type="submit" class="px-3 py-1 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f]">re-tag selected</button>
-    <label class="text-[#8a8a8a]" for="selected-retag-mode">Run mode</label>
-    <select id="selected-retag-mode" name="dry_run_mode"
-            class="bg-black border border-[#2a2a2a] text-white px-2 py-1 text-xs">
-      <option value="default">Use default ({{ 'preview only' if settings.dry_run else 'write changes' }})</option>
-      <option value="preview">Preview only</option>
-      <option value="write">Write changes</option>
-    </select>
-    <span id="track-selection-count" role="status" aria-live="polite" class="text-[#8a8a8a]">0 selected</span>
-  </div>
-  <div id="library-tracks">
-    {% include "_library_tracks.html" %}
-  </div>
-</div>
-</form>
-
-{# Carrier form for the per-row "remove from library" buttons in the track
-   table (they can't nest a form inside the retag form). #}
-<form id="track-delete-form" method="post"></form>
-
 {% endif %}
 
-<div id="track-modal-root"></div>
-
 <script>
-  function toggleAll(cb) {
-    document.querySelectorAll('[name="track_ids"]').forEach(c => c.checked = cb.checked);
-    clearFolderSelection();
-    updateTrackSelectionCount();
-  }
-  function clearFolderSelection() {
-    document.getElementById('select-all-folder').value = '';
-    const button = document.getElementById('select-all-folder-button');
-    button.setAttribute('aria-pressed', 'false');
-    button.textContent = 'select all in folder';
-  }
-  function selectAllFolder() {
-    const input = document.getElementById('select-all-folder');
-    const button = document.getElementById('select-all-folder-button');
-    const selected = input.value !== '';
-    input.value = selected ? '' : '{{ active_id or "all" }}';
-    button.setAttribute('aria-pressed', String(!selected));
-    button.textContent = selected ? 'select all in folder' : 'all in folder selected';
-    document.querySelectorAll('[name="track_ids"]').forEach(c => c.checked = false);
-    document.getElementById('select-all').checked = false;
-    updateTrackSelectionCount();
-  }
-  function updateTrackSelectionCount() {
-    const all = document.getElementById('select-all-folder').value !== '';
+  const selectionCount = document.getElementById('track-selection-count');
+  const selectAllPage = document.getElementById('select-all');
+  const selectAllFolder = document.getElementById('select-all-folder');
+  const selectAllFolderButton = document.getElementById('select-all-folder-button');
+  const retagForm = document.getElementById('retag-form');
+
+  function updateSelection() {
+    if (!selectionCount) return;
     const boxes = [...document.querySelectorAll('[name="track_ids"]')];
-    const count = boxes.filter(box => box.checked).length;
-    if (!all) {
-      document.getElementById('select-all').checked =
-        boxes.length > 0 && boxes.every(box => box.checked);
-    }
-    document.getElementById('track-selection-count').textContent =
-      all ? 'All tracks in folder selected' : count + ' selected';
+    const folderSelected = selectAllFolder.value !== '';
+    selectionCount.textContent = folderSelected
+      ? 'All tracks in folder selected'
+      : `${boxes.filter(box => box.checked).length} selected`;
+    selectAllPage.checked = !folderSelected && boxes.length > 0 && boxes.every(box => box.checked);
   }
+
+  selectAllPage?.addEventListener('change', () => {
+    document.querySelectorAll('[name="track_ids"]').forEach(box => box.checked = selectAllPage.checked);
+    selectAllFolder.value = '';
+    selectAllFolderButton.setAttribute('aria-pressed', 'false');
+    selectAllFolderButton.textContent = 'select all in folder';
+    updateSelection();
+  });
+  selectAllFolderButton?.addEventListener('click', () => {
+    const selected = selectAllFolder.value === '';
+    selectAllFolder.value = selected ? '{{ active_id or "all" }}' : '';
+    selectAllFolderButton.setAttribute('aria-pressed', String(selected));
+    selectAllFolderButton.textContent = selected ? 'all in folder selected' : 'select all in folder';
+    document.querySelectorAll('[name="track_ids"]').forEach(box => box.checked = false);
+    selectAllPage.checked = false;
+    updateSelection();
+  });
   document.addEventListener('change', event => {
     if (event.target.matches('[name="track_ids"]')) {
-      clearFolderSelection();
-      updateTrackSelectionCount();
+      selectAllFolder.value = '';
+      selectAllFolderButton?.setAttribute('aria-pressed', 'false');
+      if (selectAllFolderButton) selectAllFolderButton.textContent = 'select all in folder';
+      updateSelection();
     }
   });
-  updateTrackSelectionCount();
-
+  document.getElementById('library-query')?.addEventListener('input', event => {
+    [retagForm, document.getElementById('track-delete-form')].forEach(form => {
+      const qField = form?.querySelector('[name="q"]');
+      if (qField) qField.value = event.target.value;
+      const pageField = form?.querySelector('[name="page"]');
+      if (pageField) pageField.value = '1';
+    });
+  });
   document.body.addEventListener('htmx:afterSwap', event => {
-    if (event.detail.target.id === 'library-tracks') updateTrackSelectionCount();
-    if (event.detail.target.id !== 'track-modal-root') return;
-    const dialog = document.getElementById('track-edit-dialog');
-    if (dialog && !dialog.open) {
-      dialog.showModal();
-      dialog.querySelector('input[name="title"]')?.focus();
+    if (event.detail.target.id === 'library-tracks') updateSelection();
+    if (event.detail.target.id === 'track-inspector') {
+      document.getElementById('library-browser')?.classList.add('hidden');
+      event.detail.target.classList.remove('hidden');
     }
   });
-
-  // ── Keybindings work from a hovered or keyboard-focused track row. ──
-  let dtFocusedRow = null;
-  document.addEventListener('mouseover', (e) => {
-    const tr = e.target.closest('#library-tracks tbody tr');
-    if (tr) dtFocusedRow = tr;
-  });
-  document.addEventListener('focusin', (e) => {
-    const tr = e.target.closest('#library-tracks tbody tr');
-    if (tr) dtFocusedRow = tr;
-  });
-  dtKeys.register(' ', () => {
-    if (!dtFocusedRow) return;
-    const cb = dtFocusedRow.querySelector('[name="track_ids"]');
-    if (cb) cb.checked = !cb.checked;
-  });
-  dtKeys.register('Enter', () => {
-    if (!dtFocusedRow) return;
-    const link = dtFocusedRow.querySelector('a[hx-get]');
-    if (link) link.click();
-  });
-  dtKeys.register('r', () => {
-    document.getElementById('retag-form').requestSubmit();
-  });
+  updateSelection();
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>/</b> search</span>
-  <span class="dt-key"><b>space</b> select</span>
-  <span class="dt-key"><b>enter</b> edit tags</span>
-  <span class="dt-key"><b>r</b> retag</span>
-  <span class="dt-status-note">{% if active_id %}folder #{{ active_id }}{% else %}all folders{% endif %}</span>
 {% endblock %}

@@ -177,9 +177,9 @@ def test_destination_conflict_card_renders_confirmed_skip_delete(client, tmp_pat
     source.write_bytes(b"incoming")
     destination = tmp_path / "song.flac"
     destination.write_bytes(b"existing")
-    _conflict_job(source, destination)
+    job_id = _conflict_job(source, destination)
 
-    response = client.get("/queue")
+    response = client.get(f"/queue?view=review&job_id={job_id}")
 
     assert response.status_code == 200
     assert 'value="skip_delete"' in response.text

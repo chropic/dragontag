@@ -12,82 +12,64 @@
   <script src="/static/vendor/htmx.min.js"></script>
   <style>
     [x-cloak] { display: none !important; }
-    /* CRT scanline overlay */
-    body::before {
-      content: '';
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 9999;
-      background: linear-gradient(
-        180deg,
-        rgba(255,255,255,.03) 0,
-        rgba(255,255,255,.03) 1px,
-        transparent 1px,
-        transparent 3px
-      );
-      background-size: 100% 3px;
+    :root {
+      color-scheme: dark;
+      --canvas: #0B0D0B; --surface: #151915; --text: #E8EEE8; --muted: #A6B0A6;
+      --accent: #C7F0C7; --warning: #F2C879; --danger: #FFB4B4; --boundary: #657065;
     }
-    /* Phosphor-monitor green glow on terminal-green text */
-    .text-\[#c7f0c7\] { text-shadow: 0 0 6px rgba(199,240,199,0.45); }
-    /* Terminal-green focus ring replaces browser default blue */
-    input:focus, textarea:focus, select:focus {
-      outline: none;
-      box-shadow: 0 0 0 1px #c7f0c7, inset 0 0 0 1px rgba(199,240,199,0.1);
+    body { background: var(--canvas); color: var(--text); }
+    input, textarea, select { color: var(--text); }
+    input:not([type=checkbox]):not([type=radio]), textarea, select { border-color: var(--boundary) !important; }
+    input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+    [class~="text-[#5a5a5a]"], [class~="text-[#4a4a4a]"], [class~="text-[#3a3a3a]"],
+    [class~="text-[#6a6a6a]"], [class~="text-[#777]"] { color: var(--muted) !important; }
+    [class~="border-[#242424]"], [class~="border-[#2a2a2a]"], [class~="border-[#1f1f1f]"] { border-color: #465046 !important; }
+    :focus-visible { outline: 2px solid var(--accent) !important; outline-offset: 2px !important; }
+    .dt-shell { min-height: 100vh; display: flex; }
+    .dt-sidebar { display: none; }
+    .dt-content { min-width: 0; flex: 1; }
+    .dt-topbar { min-height: 3.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .5rem 1rem; border-bottom: 1px solid #465046; }
+    .dt-mobile-menu { width: 100%; }
+    .dt-mobile-menu > summary, .dt-shortcuts > summary { min-height: 2.75rem; display: flex; align-items: center; padding: 0 .75rem; border: 1px solid var(--boundary); cursor: pointer; color: var(--text); }
+    .dt-mobile-menu nav { padding: .75rem; border: 1px solid var(--boundary); background: var(--surface); }
+    .dt-nav-group { margin: 1.25rem 0; }
+    .dt-nav-group h2 { margin: 0 0 .5rem; color: var(--muted); font-size: .75rem; font-weight: 400; }
+    .dt-nav-link { display: block; min-height: 2.75rem; padding: .55rem .65rem; border-left: 3px solid transparent; color: var(--muted); text-decoration: none; }
+    .dt-nav-link:hover { color: var(--text); background: var(--surface); }
+    .dt-nav-link[aria-current="page"] { border-left-color: var(--accent); color: var(--text); font-weight: 700; }
+    .dt-sidebar-footer { border-top: 1px solid #465046; padding-top: 1rem; }
+    .dt-sidebar-footer a, .dt-sidebar-footer button { display: block; width: 100%; min-height: 2.75rem; text-align: left; }
+    .dt-progress { padding: .6rem 1rem; border-bottom: 1px solid #465046; background: var(--surface); }
+    .dt-progress-meter { height: .25rem; background: #343b34; }
+    .dt-progress-meter > span { display: block; height: 100%; background: var(--accent); }
+    @media (min-width: 64rem) {
+      .dt-sidebar { display: flex; width: 14rem; flex: 0 0 14rem; flex-direction: column; padding: 1.25rem .75rem; border-right: 1px solid #465046; }
+      .dt-topbar { display: none; }
+      .dt-sidebar nav { flex: 1; }
+    }
+    @media (max-width: 63.99rem) {
+      .dt-shell { display: block; }
+      .dt-mobile-menu nav { position: static; width: auto; max-height: none; overflow: visible; margin-top: .5rem; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+    @media (forced-colors: active) {
+      .dt-nav-link[aria-current="page"] { border-left-color: SelectedItem; }
+      :focus-visible { outline: 2px solid Highlight !important; }
     }
   </style>
   <script defer src="/static/vendor/alpine.min.js"></script>
 </head>
-<body class="bg-black text-white font-mono min-h-screen flex flex-col pb-[30px]"
-      x-data="toastManager()"
-      x-init="init()">
-
-  <!-- Global keyboard shortcuts: must be defined before any page content
-       script runs (page templates call dtKeys.register(...) from their own
-       content block, which the browser executes before scripts at the
-       bottom of <body>), so this lives here rather than with the other
-       inline scripts below. -->
+<body class="font-mono min-h-screen" x-data="toastManager()" x-init="init()">
   <script>
     window.dtKeys = (() => {
       const handlers = [];
-      const goTo = { d: '/', l: '/library', q: '/queue', c: '/changes', m: '/completions', h: '/schedule', s: '/settings', o: '/docs' };
+      const goTo = { o: '/', t: '/library', r: '/queue?view=review', a: '/queue', c: '/changes', h: '/completions', s: '/settings', p: '/schedule', i: '/import' };
       let gPending = false, gTimer = null;
-
-      function isTyping(el) {
-        return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
-      }
-      function overlay(text) {
-        let el = document.getElementById('dt-keys-overlay');
-        if (!el) {
-          el = document.createElement('div');
-          el.id = 'dt-keys-overlay';
-          el.className = 'fixed bottom-10 right-4 z-[95] px-3 py-1.5 bg-[#0c0c0c] border border-[#c7f0c7] text-[#c7f0c7] text-xs font-mono';
-          document.body.appendChild(el);
-        }
-        el.textContent = text;
-        el.style.display = 'block';
-        clearTimeout(el._t);
-        el._t = setTimeout(() => { el.style.display = 'none'; }, 1500);
-      }
-      function toggleHelp(force) {
-        const help = document.getElementById('dt-keys-help');
-        if (!help) return;
-        if (force === false) help.classList.add('hidden');
-        else help.classList.toggle('hidden');
-      }
-
+      const enabled = () => localStorage.getItem('dt.shortcuts.enabled') === 'true';
+      const isTyping = el => !!el && (el.matches('input,textarea,select,[contenteditable=true]') || el.isContentEditable);
       document.addEventListener('keydown', (e) => {
-        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-        const typing = isTyping(e.target);
-
-        if (e.key === 'Escape') {
-          gPending = false;
-          if (typing) e.target.blur();
-          toggleHelp(false);
-          return;
-        }
-        if (typing) return;
-
+        if (!enabled() || e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (isTyping(e.target) || document.querySelector('dialog[open]')) return;
         if (gPending) {
           gPending = false;
           clearTimeout(gTimer);
@@ -98,157 +80,107 @@
         if (e.key === '/') {
           const search = document.querySelector('[data-dt-search]');
           if (search) { e.preventDefault(); search.focus(); search.select && search.select(); }
-          return;
-        }
-        if (e.key === '?') {
-          e.preventDefault();
-          toggleHelp();
-          return;
         }
         if (e.key === 'g') {
           gPending = true;
-          overlay('go to: (d)ashboard (l)ibrary (q)ueue (c)hanges co(m)pletions sc(h)edule (s)ettings d(o)cs');
           gTimer = setTimeout(() => { gPending = false; }, 1500);
           return;
         }
         for (const h of handlers) {
+          if (h.key === ' ' || h.key === 'Enter') continue;
           if (h.key.toLowerCase() === e.key.toLowerCase()) { e.preventDefault(); h.fn(e); return; }
         }
       });
-
-      // Statusbar chips are clickable: clicking one synthesizes the keydown
-      // it advertises, so the mouse path and the keyboard path stay one code
-      // path. Multi-char labels map to their KeyboardEvent.key names; a
-      // leading "⌥" means the page listens for an Alt-modified key.
-      const labelMap = { space: ' ', enter: 'Enter', esc: 'Escape' };
-      document.addEventListener('click', (e) => {
-        const chip = e.target.closest('.dt-statusbar .dt-key');
-        if (!chip) return;
-        const b = chip.querySelector('b');
-        if (!b) return;
-        let label = b.textContent.trim();
-        let alt = false;
-        if (label.startsWith('⌥')) { alt = true; label = label.slice(1).trim(); }
-        const key = labelMap[label.toLowerCase()] || label;
-        document.dispatchEvent(new KeyboardEvent('keydown', {
-          key, altKey: alt, bubbles: true, cancelable: true,
-        }));
-      });
-
-      return {
-        // Register a single-key shortcut for the current page. Ignored while
-        // the user is typing in a field or mid-"g" go-to prefix.
-        register(key, fn) { handlers.push({ key, fn }); },
-      };
+      return { register(key, fn) { handlers.push({ key, fn }); } };
     })();
   </script>
 
-  <!-- ── Top bar ─────────────────────────────────────────────────────────── -->
-  <nav class="bg-[#060606] h-11 px-4 flex items-center gap-5 border-b border-[#242424] sticky top-0 z-50">
-    <a href="/" class="flex items-center gap-2 font-bold text-sm tracking-tight">
-      <span class="text-[#c7f0c7]" style="text-shadow:0 0 9px rgba(199,240,199,.7)">&#9608;</span>dragontag
-    </a>
-
-    {% set nav_items = [
-      ('/', 'dashboard', 'dashboard'),
-      ('/library', 'library', 'library'),
-      ('/queue', 'queue', 'queue'),
-      ('/changes', 'changes', 'changes'),
-      ('/completions', 'completions', 'completions'),
-      ('/schedule', 'schedule', 'schedule'),
-      ('/settings', 'settings', 'settings'),
-      ('/docs', 'docs', 'docs'),
-    ] %}
-    {# flex-1 min-w-0 overflow-x-auto: on narrow screens the link row scrolls
-       inside itself instead of widening the whole page (which made every page
-       horizontally scrollable on mobile). #}
-    <div class="flex flex-1 min-w-0 overflow-x-auto items-center gap-4 text-xs ml-1 whitespace-nowrap">
-      {% for href, page_key, label in nav_items %}
-        {% if active_page == page_key %}
-          <a href="{{ href }}" class="text-white font-bold border-b-2 border-[#c7f0c7] pb-[3px]">{{ label }}</a>
-        {% else %}
-          <a href="{{ href }}" class="text-[#8a8a8a] hover:text-white">{{ label }}</a>
-        {% endif %}
-      {% endfor %}
-    </div>
-
-    <div class="ml-auto flex shrink-0 items-center gap-4 text-[11px] text-[#5a5a5a]">
-      <span class="text-[#7fbf7f]">&#9679; online</span>
-      <form action="/logout" method="post">
-        <button class="text-[#8a8a8a] hover:text-white">log&nbsp;out</button>
+  {% set nav_groups = [
+    ('', [('/', 'overview', 'Overview'), ('/library', 'tracks', 'Tracks'), ('/completions', 'health', 'Library Health'), ('/library/tools', 'tools', 'Library Tools')]),
+    ('Work', [('/import', 'import', 'Import'), ('/queue?view=review', 'review', 'Review'), ('/queue', 'activity', 'Activity'), ('/changes', 'changes', 'Change History')]),
+    ('System', [('/schedule', 'schedule', 'Schedules'), ('/settings', 'settings', 'Settings'), ('/docs', 'docs', 'Help')]),
+  ] %}
+  {% macro nav_contents(groups, active_page, suffix) %}
+    {% for group, links in groups %}
+      <div class="dt-nav-group">
+        {% if group %}<h2>{{ group }}</h2>{% endif %}
+        {% for href, key, label in links %}
+          <a class="dt-nav-link" href="{{ href }}" {% if active_page == key %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    <div class="dt-sidebar-footer">
+      <a class="dt-nav-link" href="/docs#keyboard-shortcuts">Keyboard shortcuts guide</a>
+      <details class="dt-shortcuts">
+        <summary>Shortcut preference</summary>
+        <label class="flex items-start gap-2 p-2 text-sm">
+          <input type="checkbox" data-shortcut-pref id="dt-shortcuts-enabled-{{ suffix }}">
+          <span>Enable terminal shortcuts in this browser (off by default)</span>
+        </label>
+        <p class="px-2 pb-2 text-xs text-[#A6B0A6]">When enabled: / focuses search; g then a destination letter navigates. Native Enter, Space, and Escape keep their normal behavior.</p>
+      </details>
+      <form action="/logout" method="post" class="mt-2">
+        <button class="dt-nav-link">Sign out</button>
       </form>
     </div>
-  </nav>
-
-  <!-- Universal progress bar: thin line pinned under the nav, visible on every
-       page while work is actually running. Queued jobs do not show it. -->
-  <div x-data="progressBar()" x-init="poll()" x-show="active" x-cloak
-       class="sticky top-[44px] z-40">
-    <div class="h-1.5 bg-[#1a1a1a] w-full overflow-hidden">
-      <div class="h-1.5 bg-[#c7f0c7] transition-all duration-500"
-           :class="percent === null ? 'animate-pulse w-full opacity-60' : ''"
-           :style="percent !== null ? 'width:' + percent + '%' : ''"></div>
-    </div>
-    <div class="absolute right-2 top-2 px-2 py-0.5 bg-[#0c0c0c] border border-[#4a4a4a] text-[10px] font-mono max-w-[70vw] truncate flex items-center gap-2"
-         :class="jobId !== null ? 'cursor-pointer' : ''"
-         @click="goToJob()">
-      <span class="text-white font-semibold" x-show="percent !== null" x-text="percent + '%'"></span>
-      <span class="text-[#c7f0c7]" x-text="display"></span>
-      <button x-show="stoppable" @click.stop="stop()"
-              class="text-[#ffb4b4] hover:text-white uppercase tracking-widest">stop</button>
-    </div>
-  </div>
-
-  <main class="flex-1 max-w-6xl w-full mx-auto p-6">
-    {% block content %}{% endblock %}
-  </main>
-
-  <!-- ── Keybind status bar ──────────────────────────────────────────────── -->
-  <div class="dt-statusbar">
-    {% block statusbar %}
-      <span class="dt-key"><b>/</b> search</span>
-      <span class="dt-key"><b>g</b> go to</span>
-      <span class="dt-key"><b>?</b> help</span>
-      <span class="dt-status-note">dragontag</span>
-    {% endblock %}
-  </div>
-
-  <!-- Keyboard-shortcut help overlay, toggled by "?" -->
-  <div id="dt-keys-help" class="hidden fixed inset-0 z-[90] bg-black/80 flex items-center justify-center p-4"
-       onclick="if (event.target === this) this.classList.add('hidden');">
-    <div class="bg-[#0a0a0a] border border-[#335533] max-w-sm w-full p-4 text-xs space-y-2">
-      <p class="dt-label">keyboard shortcuts</p>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">/</span><span>focus search/filter</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g</span><span>go-to prefix (then a page letter)</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g d</span><span>dashboard</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g l</span><span>library</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g q</span><span>queue</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g c</span><span>changes</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g m</span><span>completions</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g h</span><span>schedule</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g s</span><span>settings</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">g o</span><span>docs</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">?</span><span>toggle this help</span></div>
-      <div class="flex justify-between"><span class="text-[#8a8a8a]">esc</span><span>close / unfocus</span></div>
-      <p class="text-[#5a5a5a] pt-1">Page-specific keys are shown in the status bar at the bottom of the screen.</p>
+  {% endmacro %}
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-[#151915] focus:p-3">Skip to main content</a>
+  <div class="dt-shell">
+    <aside class="dt-sidebar" aria-label="Primary navigation">
+      <a href="/" class="mb-5 flex min-h-11 items-center gap-2 px-2 font-bold text-lg"><span class="text-[#C7F0C7]">█</span>dragontag</a>
+      <nav>{{ nav_contents(nav_groups, active_page, 'sidebar') }}</nav>
+    </aside>
+    <div class="dt-content">
+      <header class="dt-topbar">
+        <a href="/" class="flex min-h-11 items-center gap-2 font-bold"><span class="text-[#C7F0C7]">█</span>dragontag</a>
+        <details class="dt-mobile-menu">
+          <summary aria-label="Menu">Menu</summary>
+          <nav aria-label="Primary navigation">{{ nav_contents(nav_groups, active_page, 'menu') }}</nav>
+        </details>
+      </header>
+      <div x-data="progressBar()" x-init="init()">
+      <div x-show="active || stale" x-cloak class="dt-progress">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <span class="font-semibold" x-text="stopRequested ? 'Stop requested' : stale ? 'Status unavailable' : percent === null ? 'Running' : 'Running · ' + percent + '%'"></span>
+          <span class="min-w-0 flex-1 break-words" x-text="display"></span>
+          <a x-show="jobId !== null" :href="jobId === null ? '/queue' : '/jobs/' + jobId" class="underline">Open activity</a>
+          <button x-show="stoppable && !stopRequested" @click="stop()" class="min-h-11 border border-[#657065] px-3 text-[#FFB4B4]">Stop</button>
+          <button x-show="stopFailed" @click="stop()" class="min-h-11 border border-[#657065] px-3">Retry stop</button>
+        </div>
+        <div x-show="active" class="dt-progress-meter mt-2" role="img" :aria-label="percent === null ? 'Progress is indeterminate' : 'Progress ' + percent + ' percent">
+          <span :style="percent === null ? 'width: 100%; opacity: .45' : 'width: ' + percent + '%'"></span>
+        </div>
+      </div>
+      <p class="sr-only" aria-live="polite" aria-atomic="true" x-text="announcement"></p>
+      </div>
+      <main id="main-content" tabindex="-1" class="w-full p-4 md:p-6">
+        {% if request.query_params.get('dt_toast') %}
+        <div class="mb-4 border border-[#657065] bg-[#151915] p-3"
+             role="{{ 'alert' if request.query_params.get('dt_level') == 'error' else 'status' }}">
+          {{ request.query_params.get('dt_toast') }}
+          {% set notice_job = request.query_params.get('dt_job', '') %}
+          {% if notice_job.isdecimal() %}<a class="ml-2 underline" href="/jobs/{{ notice_job }}">Open job</a>{% endif %}
+          <button type="button" x-cloak class="ml-2 min-h-11 px-2" @click="$el.parentElement.remove()">Dismiss</button>
+        </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </main>
     </div>
   </div>
 
-  <!-- Toast container -->
-  <div class="fixed bottom-10 right-4 z-50 flex flex-col gap-2" style="pointer-events:none;">
+  <div class="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4" aria-live="off">
     <template x-for="t in toasts" :key="t.id">
-      <div class="px-4 py-2 text-sm font-mono border flex items-center gap-3 transition-all"
-           style="pointer-events:auto;"
-           x-transition.opacity.duration.400ms
+      <div class="border bg-[#151915] px-4 py-2 text-sm"
            :class="{
-             'bg-[#0c0c0c] border-[#c7f0c7] text-[#c7f0c7]': t.level === 'success',
-             'bg-[#0c0c0c] border-[#ffb4b4] text-[#ffb4b4]': t.level === 'error',
-             'bg-[#0c0c0c] border-[#4a4a4a] text-[#cfcfcf]':  t.level === 'info',
-             'cursor-pointer': t.jobId !== null
+             'border-[#C7F0C7] text-[#E8EEE8]': t.level === 'success',
+             'border-[#FFB4B4] text-[#FFB4B4]': t.level === 'error',
+             'border-[#657065] text-[#E8EEE8]':  t.level === 'info'
            }"
-           @click="t.jobId !== null && (window.location.href = `/jobs/${t.jobId}`)">
+           :role="t.level === 'error' ? 'alert' : 'status'"
+           :aria-live="t.level === 'error' ? 'assertive' : 'polite'">
         <span x-text="t.message"></span>
-        <button @click.stop="dismiss(t.id)" class="ml-auto opacity-60 hover:opacity-100">&times;</button>
+        <template x-if="t.jobId !== null"><a class="ml-2 underline" :href="'/jobs/' + t.jobId">Open job</a></template>
+        <button @click="dismiss(t.id)" aria-label="Dismiss notice" class="ml-2 min-h-11 px-2">Dismiss</button>
       </div>
     </template>
   </div>
@@ -265,17 +197,12 @@
           // Plain-form delivery path: a normal <form method=post> follows the
           // 303 redirect at the browser level, so the HX-Trigger header is
           // never seen. _toast_response also encodes the toast into query
-          // params; show it once and strip the params from the URL.
+          // params; the server renders the notice above.
           const params = new URLSearchParams(window.location.search);
           if (params.has('dt_toast')) {
-            this.addToast({
-              message: params.get('dt_toast'),
-              level: params.get('dt_level') || 'info',
-              job_id: params.has('dt_job') ? Number(params.get('dt_job')) : undefined,
-            });
             params.delete('dt_toast'); params.delete('dt_level'); params.delete('dt_job');
             const qs = params.toString();
-            history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''));
+            history.replaceState(history.state, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
           }
         },
         addToast(detail) {
@@ -289,7 +216,7 @@
           const id = this._nextId++;
           const jobId = (detail.job_id === undefined) ? null : detail.job_id;
           this.toasts.push({ id, message: detail.message, level, jobId });
-          setTimeout(() => this.dismiss(id), 8000);
+          if (level !== 'error') setTimeout(() => this.dismiss(id), 8000);
         },
         dismiss(id) {
           this.toasts = this.toasts.filter(t => t.id !== id);
@@ -304,50 +231,88 @@
         percent: null,
         stoppable: false,
         jobId: null,
+        stopRequested: false,
+        stopFailed: false,
+        stale: false,
+        announcement: '',
+        timer: null,
+        polling: false,
+        init() {
+          this.poll();
+          document.addEventListener('visibilitychange', () => {
+            clearTimeout(this.timer);
+            if (!document.hidden) this.poll();
+          });
+        },
         async poll() {
-          if (!document.hidden) {
-            // Abort a stuck request after 8s so it can't keep the tab in a
-            // perpetual loading state or stall the poll loop.
-            const ctl = new AbortController();
-            const t = setTimeout(() => ctl.abort(), 8000);
-            try {
-              const r = await fetch('/api/progress', { headers: { 'Accept': 'application/json' }, signal: ctl.signal });
-              if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
-                const d = await r.json();
-                this.active = !!d.active;
-                if (!this.active) {
-                  this.percent = null;
-                  this.stoppable = false;
-                  this.jobId = null;
-                  this.display = '';
-                  return;
-                }
-                this.percent = (d.percent === undefined) ? null : d.percent;
-                this.stoppable = !!d.stoppable;
-                this.jobId = (d.job_id === undefined) ? null : d.job_id;
-                // Build "Task (123/456) · current item · 3 queued" from the parts.
-                let parts = [d.label || 'Working…'];
-                if (d.total) parts[0] += ` (${d.current || 0}/${d.total})`;
-                if (d.item) parts.push(d.item);
-                if (d.queued) parts.push(`${d.queued} queued`);
-                this.display = parts.filter(Boolean).join(' · ');
+          if (document.hidden || this.polling) return;
+          this.polling = true;
+          const ctl = new AbortController();
+          const timeout = setTimeout(() => ctl.abort(), 8000);
+          try {
+            const r = await fetch('/api/progress', { headers: { 'Accept': 'application/json' }, signal: ctl.signal });
+            if (!r.ok) throw new Error('Progress request failed');
+            const d = await r.json();
+            const wasActive = this.active;
+            this.stale = false;
+            this.active = !!d.active;
+            if (!this.active) {
+              if (wasActive) this.announcement = 'Background work ended. Check Activity for the outcome.';
+              this.percent = null; this.stoppable = false; this.jobId = null; this.display = '';
+              this.stopRequested = false; this.stopFailed = false;
+            } else {
+              this.percent = d.percent === undefined ? null : d.percent;
+              this.stoppable = !!d.stoppable;
+              const jobId = d.job_id ?? null;
+              if (this.jobId !== jobId) {
+                this.stopRequested = false;
+                this.stopFailed = false;
               }
-            } catch (e) { /* network hiccup / abort — keep last state */ }
-            finally { clearTimeout(t); }
+              this.jobId = jobId;
+              const parts = [d.label || 'Background task'];
+              if (d.total) parts[0] += ` (${d.current || 0}/${d.total})`;
+              if (d.item) parts.push(d.item);
+              if (d.queued) parts.push(`${d.queued} queued`);
+              this.display = parts.join(' · ');
+              if (!wasActive) this.announcement = 'Background work is running.';
+            }
+          } catch (_) {
+            this.stale = true;
+            this.announcement = 'Progress status is stale. Check Activity for current state.';
+          } finally {
+            clearTimeout(timeout);
+            this.polling = false;
+            if (!document.hidden) this.timer = setTimeout(() => this.poll(), 3000);
           }
-          setTimeout(() => this.poll(), 3000);
         },
         async stop() {
-          if (this.jobId === null) return;
-          if (!confirm('Stop this task? Work done so far is kept.')) return;
-          try { await fetch(`/jobs/${this.jobId}/cancel`, { method: 'POST' }); } catch (e) {}
-        },
-        goToJob() {
-          if (this.jobId === null) return;
-          window.location.href = `/jobs/${this.jobId}`;
+          const jobId = this.jobId;
+          if (jobId === null) return;
+          this.stopFailed = false;
+          try {
+            const r = await fetch(`/jobs/${jobId}/cancel`, { method: 'POST' });
+            if (this.jobId !== jobId) return;
+            if (!r.ok) throw new Error('Stop request failed');
+            this.stopRequested = true;
+            this.announcement = 'Stop requested. Waiting for the task state to update.';
+            this.poll();
+          } catch (_) {
+            if (this.jobId !== jobId) return;
+            this.stopFailed = true;
+            this.announcement = 'Stop request failed. Retry is available.';
+          }
         }
       }
     }
+    document.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('[data-shortcut-pref]').forEach(pref => {
+        pref.checked = localStorage.getItem('dt.shortcuts.enabled') === 'true';
+        pref.addEventListener('change', () => {
+          localStorage.setItem('dt.shortcuts.enabled', String(pref.checked));
+          document.querySelectorAll('[data-shortcut-pref]').forEach(other => { other.checked = pref.checked; });
+        });
+      });
+    });
   </script>
 </body>
 </html>

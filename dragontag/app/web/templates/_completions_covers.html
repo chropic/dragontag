@@ -15,9 +15,12 @@
       <td class="py-1.5 pr-3 text-[#8a8a8a] text-xs">{{ r.detail_json.get("artist") or "?" }} · {{ r.detail_json.get("album") or "?" }}</td>
       <td class="py-1.5 pr-3 text-[#5a5a5a] text-xs">{{ format_local(r.checked_at) }}</td>
       <td class="py-1.5 text-right whitespace-nowrap">
-        <a href="/library?q={{ (r.detail_json.get("album") or '') | urlencode }}" class="text-xs text-[#cfcfcf] hover:underline mr-2">library</a>
+        <a href="/library?folder_id={{ r.library_folder_id or '' }}&amp;q={{ (r.detail_json.get("album") or '') | urlencode }}" class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline mr-2">Open album search</a>
         <form method="post" action="/completions/item/{{ r.id }}/delete" class="inline">
-          <button class="text-xs text-[#8a8a8a] hover:text-[#ffb4b4]">dismiss</button>
+          <input type="hidden" name="section" value="{{ name }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <button class="min-h-11 px-2 text-xs text-[#8a8a8a] hover:text-[#ffb4b4]">Dismiss</button>
         </form>
       </td>
     </tr>

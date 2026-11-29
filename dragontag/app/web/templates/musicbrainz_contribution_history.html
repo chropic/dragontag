@@ -3,10 +3,15 @@
 {% block content %}
 <div class="max-w-5xl mx-auto">
   <div class="flex items-center gap-3 mb-5">
-    <a href="/queue" class="text-[#8a8a8a] hover:text-white">&larr; queue</a>
+    <a href="/queue?view=review" class="text-[#8a8a8a] hover:text-white">&larr; review</a>
     <h2 class="font-bold text-lg">MusicBrainz contribution history</h2>
   </div>
   <p class="text-xs text-[#8a8a8a] mb-4">Submitted and later outcomes remain here even after ordinary job history is cleared.</p>
+  <ol aria-label="MusicBrainz contribution steps" class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-4 gap-1 mb-4 text-[10px]">
+    {% for step in ['Draft', 'Check for duplicates', 'Review decisions', 'Open MusicBrainz editor', 'Record result', 'Verify', 'Apply locally'] %}
+    <li class="border border-[#242424] p-2 text-[#8a8a8a]"><span class="block text-[#5a5a5a]">{{ loop.index }}.</span>{{ step }}</li>
+    {% endfor %}
+  </ol>
   <div class="border border-[#242424] bg-[#0a0a0a]">
     {% for contribution in contributions %}
     <a href="/musicbrainz/contributions/{{ contribution.id }}" class="grid grid-cols-4 gap-3 px-3 py-2 border-b border-[#1f1f1f] text-xs hover:bg-[#0d0d0d]">

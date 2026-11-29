@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}dragontag | Library Tools{% endblock %}
+{% block content %}
+<header class="flex flex-wrap items-center justify-between gap-3 mb-4">
+  <div>
+    <h1 class="font-bold text-lg">library tools</h1>
+    <p class="text-xs text-[#8a8a8a]">Run reports and targeted helpers on one library folder.</p>
+  </div>
+  <nav aria-label="Library pages" class="flex gap-3 text-xs">
+    <a href="/library{% if active_id %}?folder_id={{ active_id }}{% endif %}" class="text-[#cfcfcf] hover:text-white">tracks</a>
+    <a href="/library/folders" class="text-[#cfcfcf] hover:text-white">manage folders</a>
+  </nav>
+</header>
+
+{% if not folders %}
+<section class="border border-[#242424] bg-[#0a0a0a] p-5 text-sm">
+  <p class="text-[#cfcfcf]">No library folders configured.</p>
+  <a href="/library/folders" class="inline-block mt-2 text-[#c7f0c7] hover:underline">Add a library folder</a>
+</section>
+{% else %}
+<form method="get" action="/library/tools" class="flex flex-wrap items-end gap-3 mb-5">
+  <label for="tools-folder" class="block text-xs text-[#8a8a8a]">
+    Folder to work on
+    <select id="tools-folder" name="folder_id" class="mt-1 min-h-11 min-w-64 bg-black border border-[#2a2a2a] px-2 text-white">
+      {% for f in folders %}
+      <option value="{{ f.id }}" {% if f.id == active_id %}selected{% endif %}>{{ f.label or f.path }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="min-h-11 px-3 border border-[#2a2a2a] text-[#cfcfcf] hover:text-white">Choose folder</button>
+</form>
+
+{% if folder_available %}
+<form method="post" action="/library/scan" class="mb-4">
+  <input type="hidden" name="folder_id" value="{{ active_id }}">
+  <input type="hidden" name="return_to" value="/library/tools">
+  <button class="min-h-11 border border-[#657065] px-3">Scan folder</button>
+  <p class="mt-2 text-sm text-[#A6B0A6]">Refresh the track index after adding files or editing tags outside dragontag.</p>
+</form>
+{% set report_keys = ['verify_integrity', 'validate_tags', 'find_duplicates', 'find_missing_tracks', 'scan_health', 'cleanup'] %}
+{% set helper_keys = ['extract_covers', 'fetch_covers', 'fetch_lyrics', 'tag_advisories', 'fix_genres', 'replaygain'] %}
+<form method="post" action="/library/actions" class="space-y-4">
+  <input type="hidden" name="folder_id" value="{{ active_id }}">
+  <section class="border border-[#242424] bg-[#0a0a0a] p-4" aria-labelledby="reports-heading">
+    <h2 id="reports-heading" class="font-bold text-sm">Reports · read-only</h2>
+    <p class="mt-1 mb-3 text-xs text-[#8a8a8a]">These checks do not alter tags, move files, or delete anything. Select any reports to queue.</p>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+      {% for key, label, description in library_actions %}
+        {% if key in report_keys %}
+        <label class="flex min-h-11 items-start gap-2 border border-[#242424] p-2 hover:border-[#3a3a3a]">
+          <input type="checkbox" name="action_keys" value="{{ key }}" class="mt-1">
+          <span><span class="block text-xs text-[#cfcfcf]">{{ label }}</span><span class="block mt-1 text-xs text-[#8a8a8a]">{{ description }}</span></span>
+        </label>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="border border-[#242424] bg-[#0a0a0a] p-4" aria-labelledby="helpers-heading">
+    <h2 id="helpers-heading" class="font-bold text-sm">Tag and artwork helpers</h2>
+    <p class="mt-1 mb-3 text-xs text-[#8a8a8a]">These may write tags or artwork to unprotected tracks. Existing values are kept where the helper is a backfill.</p>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+      {% for key, label, description in library_actions %}
+        {% if key in helper_keys %}
+        <label class="flex min-h-11 items-start gap-2 border border-[#242424] p-2 hover:border-[#3a3a3a]">
+          <input type="checkbox" name="action_keys" value="{{ key }}" class="mt-1">
+          <span><span class="block text-xs text-[#cfcfcf]">{{ label }}</span><span class="block mt-1 text-xs text-[#8a8a8a]">{{ description }}</span></span>
+        </label>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </section>
+
+  <button class="min-h-11 px-3 border border-[#335533] text-[#c7f0c7] hover:bg-[#0f140f]">Queue selected tools</button>
+</form>
+
+<section class="mt-5 border border-[#4a4326] bg-[#0e0d08] p-4" aria-labelledby="cleanup-heading">
+  <h2 id="cleanup-heading" class="font-bold text-sm text-[#f2e5b5]">Cleanup and pruning</h2>
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-3">
+    <div>
+      <h3 class="text-xs text-[#cfcfcf]">Apply cleanup</h3>
+      <p class="my-2 text-xs text-[#8a8a8a]">Merges recognized twin folders and moves eligible leftovers to <code>.dragontag-trash</code>. It does not delete audio or other files.</p>
+      <form method="post" action="/library/cleanup"
+            onsubmit="return confirm('Apply cleanup? Files may be moved into the .dragontag-trash quarantine folder. Audio is never deleted.');">
+        <input type="hidden" name="folder_id" value="{{ active_id }}">
+        <label class="flex min-h-11 items-center gap-2 text-xs text-[#cfcfcf]">
+          <input type="checkbox" name="apply" required>
+          I understand this will move files into quarantine
+        </label>
+        <button class="min-h-11 px-3 border border-[#4a4326] text-[#f2e5b5] hover:border-[#f2e5b5]">Apply cleanup</button>
+      </form>
+    </div>
+    <div>
+      <h3 class="text-xs text-[#cfcfcf]">Prune known junk</h3>
+      <p class="my-2 text-xs text-[#8a8a8a]">Permanently removes only known OS/transfer litter and empty directories. Audio and non-empty folders are kept.</p>
+      <form method="post" action="/library/actions"
+            onsubmit="return confirm('Delete known junk files such as Thumbs.db, .DS_Store, and temporary downloads? Audio files are not candidates.');">
+        <input type="hidden" name="folder_id" value="{{ active_id }}">
+        <input type="hidden" name="action_keys" value="prune">
+        <button class="min-h-11 px-3 border border-[#6b3636] text-[#ffb4b4] hover:border-[#ffb4b4]">Prune known junk</button>
+      </form>
+    </div>
+  </div>
+</section>
+{% else %}
+<p class="border border-[#4a4326] p-3 text-sm text-[#f2e5b5]" role="status">
+  The selected folder is unavailable. Choose an available folder above before running tools.
+</p>
+{% endif %}
+{% endif %}
+<section class="dt-panel mt-5 p-4" aria-labelledby="ttml-repair-heading">
+  <h2 id="ttml-repair-heading" class="font-bold">Repair TTML in all libraries</h2>
+  <p class="my-2 text-sm text-[#A6B0A6]">Fix paragraph start times in embedded lyrics and standalone TTML files across all configured libraries. Protected tracks and scan-excluded paths are skipped.</p>
+  <form method="post" action="/library/repair-ttml"
+        onsubmit="return confirm('Update affected TTML paragraph starts in all configured libraries? Protected tracks and excluded paths are skipped.');">
+    <button class="min-h-11 border border-[#657065] px-3">Queue TTML repair</button>
+  </form>
+</section>
+{% endblock %}

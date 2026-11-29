@@ -3,15 +3,19 @@
 {% if total_pages > 1 %}
 <div class="flex items-center justify-end gap-1 mt-3 text-xs text-[#5a5a5a]">
   {% if page > 1 %}
-  <a href="#" hx-get="/completions/section/{{ name }}?page={{ page - 1 }}&page_size={{ page_size }}"
+  <a href="/completions?section={{ name }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}"
+     hx-get="/completions/section/{{ name }}?page={{ page - 1 }}&amp;page_size={{ page_size }}"
+     hx-push-url="/completions?section={{ name }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}"
      hx-target="#sec-{{ name }}" hx-swap="innerHTML"
-     class="px-2 py-0.5 border border-[#2a2a2a] hover:text-white">&#9666; prev</a>
+     class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Previous</a>
   {% endif %}
   <span class="px-2 text-[#cfcfcf]">{{ page }} / {{ total_pages }}</span>
   {% if page < total_pages %}
-  <a href="#" hx-get="/completions/section/{{ name }}?page={{ page + 1 }}&page_size={{ page_size }}"
+  <a href="/completions?section={{ name }}&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}"
+     hx-get="/completions/section/{{ name }}?page={{ page + 1 }}&amp;page_size={{ page_size }}"
+     hx-push-url="/completions?section={{ name }}&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}"
      hx-target="#sec-{{ name }}" hx-swap="innerHTML"
-     class="px-2 py-0.5 border border-[#2a2a2a] hover:text-white">next &#9656;</a>
+     class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Next</a>
   {% endif %}
 </div>
 {% endif %}

@@ -1,298 +1,284 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Docs{% endblock %}
+{% block title %}dragontag | Help{% endblock %}
 {% block content %}
-<style>html { scroll-padding-top: 60px; } section[id] { scroll-margin-top: 60px; }</style>
-<div class="max-w-3xl mx-auto space-y-8">
-<div class="flex items-center justify-between mb-2">
-  <div class="flex items-center gap-2">
-    <span class="text-[#c7f0c7]">&#9656;</span>
-    <h2 class="font-bold text-lg">docs</h2>
-    <span class="text-[#5a5a5a] text-xs">man dragontag(1)</span>
+<style>html { scroll-padding-top: 1rem; } section[id] { scroll-margin-top: 1rem; }</style>
+<div class="mx-auto max-w-5xl space-y-6">
+  <header class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-xl font-bold">Help</h1>
+      <p class="mt-1 text-base text-[#A6B0A6]">A task guide for importing, fixing, reviewing, maintaining, and restoring your library.</p>
+    </div>
+    <a href="/api-docs" class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]">API reference</a>
+  </header>
+
+  <div class="dt-panel p-3">
+    <label for="docs-search" class="block text-base">Find in this guide</label>
+    <input type="search" id="docs-search" data-dt-search placeholder="Search topics, tasks, or settings…"
+           aria-controls="docs-sections" class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
   </div>
-  <span class="text-xs">
-    <a href="/api-docs" class="px-3 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">API reference (Swagger)</a>
-  </span>
-</div>
-<p class="text-[#8a8a8a] text-sm">Everything you need to know to drive dragontag day-to-day. Reference material (env vars, tokens, payloads) is at the bottom.</p>
 
-<div class="relative border border-[#242424] bg-[#0a0a0a] p-3 flex items-center gap-2">
-  <span class="text-[#5a5a5a] text-sm">/</span>
-  <input type="text" id="docs-search" data-dt-search placeholder="filter sections…"
-         class="w-full bg-transparent border-0 p-0 text-sm text-white placeholder-[#3a3a3a] focus:outline-none" style="box-shadow:none">
-</div>
+  <nav aria-label="Guide contents" class="dt-panel space-y-3 p-4">
+    <h2 class="dt-label text-base">Contents</h2>
+    <div class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-4">
+      <a class="min-h-11 py-2 text-base underline" href="#library">Find &amp; fix</a>
+      <a class="min-h-11 py-2 text-base underline" href="#import">Import</a>
+      <a class="min-h-11 py-2 text-base underline" href="#review">Review</a>
+      <a class="min-h-11 py-2 text-base underline" href="#jobs">Maintain</a>
+      <a class="min-h-11 py-2 text-base underline" href="#changes">Undo</a>
+      <a class="min-h-11 py-2 text-base underline" href="#schedule">Schedule</a>
+      <a class="min-h-11 py-2 text-base underline" href="#backup">Restore</a>
+      <a class="min-h-11 py-2 text-base underline" href="#reference">Operator reference</a>
+    </div>
+    <details class="border-t border-[#465046] pt-2">
+      <summary class="min-h-11 cursor-pointer py-2 text-base">All sections</summary>
+      <div class="flex flex-wrap gap-x-4 gap-y-2 pt-2 text-base">
+        <a href="#start" class="underline">Getting started</a>
+        <a href="#flow" class="underline">Tagging workflow</a>
+        <a href="#dashboard" class="underline">Overview</a>
+        <a href="#keyboard" class="underline">Keyboard shortcuts</a>
+        <a href="#settings" class="underline">Settings</a>
+        <a href="#completions" class="underline">Library Health</a>
+        <a href="#review" class="underline">Review</a>
+        <a href="#jobs" class="underline">Activity</a>
+        <a href="#changes" class="underline">Change History</a>
+        <a href="#formatting" class="underline">Smart formatting</a>
+      </div>
+    </details>
+  </nav>
 
-<nav class="relative border border-[#242424] bg-[#0a0a0a] p-3 text-xs text-[#cfcfcf]">
-  <span class="text-[#5a5a5a] uppercase tracking-widest mr-2">jump to</span>
-  <a href="#start" class="mr-3 hover:text-white">getting started</a>
-  <a href="#flow" class="mr-3 hover:text-white">tagging workflow</a>
-  <a href="#dashboard" class="mr-3 hover:text-white">dashboard</a>
-  <a href="#keyboard" class="mr-3 hover:text-white">keyboard shortcuts</a>
-  <a href="#settings" class="mr-3 hover:text-white">settings</a>
-  <a href="#library" class="mr-3 hover:text-white">library</a>
-  <a href="#completions" class="mr-3 hover:text-white">completions</a>
-  <a href="#review" class="mr-3 hover:text-white">review</a>
-  <a href="#jobs" class="mr-3 hover:text-white">jobs</a>
-  <a href="#changes" class="mr-3 hover:text-white">changes</a>
-  <a href="#schedule" class="mr-3 hover:text-white">schedule</a>
-  <a href="#backup" class="mr-3 hover:text-white">backup</a>
-  <a href="#formatting" class="mr-3 hover:text-white">smart formatting</a>
-  <a href="#reference" class="hover:text-white">reference</a>
-</nav>
-
-<section id="start" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">1. Getting started</h3>
-  <p class="text-sm text-[#cfcfcf]">On first boot you'll be redirected to <code>/setup</code> to create the admin login and (optionally) paste an AcoustID key. After login, head to <strong>Library → Manage libraries</strong> and add at least one path on disk that dragontag should manage. This becomes the destination root for everything you tag.</p>
-  <p class="text-sm text-[#cfcfcf]">Three ways to feed files into the pipeline:</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Upload</strong> — drag files into the Dashboard upload card.</li>
-    <li><strong>Drop folder</strong> — copy files into the path mounted at <code>/drop</code>; the watcher catches them.</li>
-    <li><strong>Full library re-tag</strong> — point a server-side path at the bulk-retag form to enqueue every audio file inside. Choose the saved dry-run default, preview only, or write changes for each run.</li>
-  </ul>
-</section>
-
-<section id="flow" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">2. Tagging workflow</h3>
-  <pre class="text-xs text-[#cfcfcf] bg-black border border-[#242424] p-4 overflow-x-auto">
-Drop file  →  Read existing tags + filename clues
-           →  MusicBrainz text search
-           →  [empty] AcoustID fingerprint fallback
-           →  Score candidates  →  Pick best
-           →  [score ≥ threshold] Fetch full MB data
-                                  Fetch cover art (Cover Art Archive)
-                                  Fetch best available lyrics + detect advisory
-                                  Apply smart formatting (optional)
-                                  Write tags  →  Move to library
-           →  [score &lt; threshold or missing data] Review queue
-  </pre>
-  <p class="text-sm text-[#8a8a8a]">High-confidence matches flow through without input. Anything else lands in <strong>Review</strong> where you confirm or override.</p>
-</section>
-
-<section id="dashboard" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">3. Dashboard</h3>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Stats bar</strong> — total tracks, albums, artists currently indexed.</li>
-    <li><strong>Tag audio files</strong> — upload individual files or kick off a folder re-tag.</li>
-    <li><strong>Library stats</strong> — top artists, explicit-count, lyrics-coverage, average track length.</li>
-    <li><strong>Recent jobs</strong> — last five jobs with status, click any row for full detail.</li>
-  </ul>
-</section>
-
-<section id="keyboard" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">4. Keyboard shortcuts</h3>
-  <p class="text-sm text-[#cfcfcf]">Universal keys work on every page; press <code>?</code> any time to bring up this list in-app. Each page's status bar (bottom of the screen) shows the keys specific to that page.</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><code>/</code> — focus that page's search/filter box.</li>
-    <li><code>?</code> — toggle the key-reference overlay.</li>
-    <li><code>g</code> then a letter — jump to a page: <code>d</code> dashboard, <code>l</code> library, <code>q</code> queue, <code>c</code> changes, <code>m</code> completions, <code>h</code> schedule, <code>s</code> settings, <code>o</code> docs.</li>
-    <li><strong>Library</strong> — hover a row or focus its title, then <code>space</code> toggles its checkbox, <code>Enter</code> opens its edit modal, <code>r</code> submits the re-tag form.</li>
-    <li><strong>Queue</strong> — hover a row, then <code>space</code> toggles its checkbox, <code>a</code> applies it, <code>x</code> cancels it.</li>
-    <li><strong>Changes</strong> — hover a row, then <code>v</code> reverts it, <code>b</code> moves it back to its original directory.</li>
-    <li><strong>Job detail</strong> — <code>r</code> requeues the job, <code>Esc</code> returns to the dashboard.</li>
-    <li><strong>Settings</strong> — hover a checkbox label, then <code>space</code> toggles it; <code>Alt</code>+<code>s</code> saves the form.</li>
-  </ul>
-</section>
-
-<section id="settings" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">5. Settings</h3>
-  <p class="text-sm text-[#cfcfcf]">Each field has a short description directly underneath it. Highlights:</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Identification</strong> — AcoustID toggle, auto-apply threshold, watcher on/off, global dry-run. The dry-run checkboxes on Library actions are per-run only and never change this global default.</li>
-    <li><strong>Smart formatting</strong> — Title Case, qualifier wrapping, grammar correction (see §12).</li>
-    <li><strong>Filename templates</strong> — single-disc, multi-disc filename, and multi-disc folder patterns. Use the token chips to insert placeholders; a live preview shows the result.</li>
-    <li><strong>Genre options</strong> — cap and casing.</li>
-    <li><strong>Multi-value separators</strong> — joiner per tag (default <code>//</code> for ARTIST, <code>;</code> elsewhere).</li>
-    <li><strong>Skip fields</strong> — checkbox grid: any checked field is omitted at write time across every format.</li>
-    <li><strong>Webhooks</strong> — Discord-compatible URL with on-done / on-error toggles and a Test button.</li>
-    <li><strong>Maintenance</strong> — how many Changes-page entries to keep (<code>0</code> = unlimited) and a 0–4 <strong>log verbosity</strong> slider (silent / errors / warnings / info / debug) applied immediately on save.</li>
-    <li><strong>Scan filters</strong> — three lists that exclude files/directories from all scan, ingest, and bulk-retag operations. A <strong>Clear all scan filters</strong> button (with confirmation) empties them in one go.
-      <ul class="list-disc list-inside ml-6 mt-1 space-y-1">
-        <li><strong>File filter patterns</strong> — one regex per line, matched against filenames. E.g. <code>\.ini$</code> skips all <code>.ini</code> files; <code>Thumbs\.db$</code> skips <code>Thumbs.db</code>.</li>
-        <li><strong>Excluded directories</strong> — one absolute path per line. Files inside these directories are never scanned or ingested.</li>
-        <li><strong>Excluded files</strong> — one absolute file path per line. Files returned to their original directory via "Move back" are added here automatically so they aren't immediately re-ingested; you can also edit the list by hand.</li>
+  <div id="docs-sections" class="space-y-8">
+    <section id="start" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Getting started</h2>
+      <p class="text-base leading-relaxed">On first boot, <code>/setup</code> asks you to create the admin password and optionally add an AcoustID API key. After signing in, use <strong>Tracks → Manage folders</strong> to add a library folder; it is the destination root for tagged files.</p>
+      <p class="text-base">You can bring audio in three ways:</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Import page</strong> — upload files from your browser.</li>
+        <li><strong>Drop folder</strong> — copy files into the Docker volume mounted at <code>/drop</code>; the watcher queues them when enabled.</li>
+        <li><strong>Re-tag</strong> — select tracks in Tracks, or choose a server-side folder from Import. Preview first if you do not want file changes yet.</li>
       </ul>
-    </li>
-    <li><strong>Backup &amp; restore</strong> — see §11.</li>
-    <li><strong>Time zone</strong> — controls how timestamps (changes, jobs, dashboard) are displayed. Locked to the container's <code>TZ</code> environment variable when set (always wins); otherwise editable here, defaulting to UTC.</li>
-  </ul>
-</section>
+    </section>
 
-<section id="library" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">6. Library</h3>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Scan library</strong> — refresh the DB from on-disk tags. Run after manually editing tags outside dragontag.</li>
-    <li><strong>Retag</strong> — the one tagging pass: every file goes through the full identify → tag → move pipeline. Files in the same album folder are identified <em>as a unit</em>: dragontag elects a single MusicBrainz release for the folder and tags every track from it, so release-level tags (album ID, release group, album artist, date, media, release type/status) can never scatter across editions and split the album in players. A file that isn't on the elected release, an uncertain group, or an unresolvable destination lands in the review queue instead of being guessed at. Supports a per-run dry-run override.</li>
-    <li><strong>Organize</strong> — move files to their canonical <code>Album Artist/Album</code> paths per the current templates. No re-tagging, nothing deleted.</li>
-    <li><strong>Recovery recipe for a damaged library</strong> — <em>Scan → Retag → Cleanup (apply)</em>. The retag pass unifies split albums (album-first identification) and produces clean folder names; Cleanup then merges left-over case-twin artist folders and edition-suffix album twins.</li>
-    <li><strong>Helpers &amp; reports</strong> — select one or more single-field backfills and read-only reports, then queue them together as independent background jobs. The separate <em>Repair TTML in all libraries</em> button repairs paragraph start times in embedded TTML and standalone <code>.ttml</code> files regardless of the selected tab or search. Protected tracks and scan-excluded paths are skipped. On the Queue page, expand the job's <em>log</em> to see repairs, failures, and the file-count summary.
-      <ul class="ml-5 list-disc list-inside space-y-0.5 text-[#cfcfcf]">
-        <li><em>Extract embedded covers</em> — write a <code>cover.jpg</code> from each album's embedded picture when none exists on disk.</li>
-        <li><em>Fetch cover art</em> — Cover Art Archive fetch for tracks with an MB album ID.</li>
-        <li><em>Fetch lyrics</em> — best selected provider/timing tier + embed, no identify.</li>
-        <li><em>Tag advisories</em> — re-run the explicit-content classifier on already-embedded lyrics.</li>
-        <li><em>Fix genres</em> — backfill missing genres from MusicBrainz community tags (the recording, then the release-group as a fallback) for tracks that have none. Only fills empty genres, never overwrites an existing one; tracks without a MusicBrainz id are left alone. Uses the network.</li>
-        <li><em>Cleanup</em> — merge case-twin artist folders (<code>fakemink</code>/<code>Fakemink</code> — strict case/punctuation equality, never fuzzy) and edition-suffix twin album folders (<code>X</code> / <code>X - Single</code> / <code>X (Deluxe)</code>) into one, and move dead folders and leftover non-audio files into a quarantine folder (<code>&lt;library&gt;/.dragontag-trash</code> or a configured path). Cover art is handled conservatively: only <em>byte-identical</em> duplicates of the kept <code>cover.jpg</code> are quarantined — a visually distinct image always stays with its album under a unique name. <span class="text-[#ffb4b4]">Nothing is ever deleted and audio is never quarantined.</span> The "run" button reports only; the Cleanup card's <em>Apply</em> checkbox performs the merge/quarantine (tag values are left alone — the Retag pass owns tag agreement).</li>
-        <li><em>Recompute ReplayGain</em> — invokes <code>rsgain</code> or <code>loudgain</code> per album folder if installed.</li>
-        <li><em>Verify file integrity</em> — opens every file via mutagen, logs unreadable files.</li>
-        <li><em>Validate tags</em> — report missing core tags, mis-encoded text and impossible track/disc numbers (report only).</li>
-        <li><em>Find duplicates</em> — report likely duplicates by MB recording ID or matching artist/title/duration (report only).</li>
-        <li><em>Prune junk &amp; empty folders</em> — delete OS litter (Thumbs.db, .DS_Store, *.tmp …) and completely empty directories. Also reports (never deletes) dead folders — no audio anywhere below them but leftover <code>cover.jpg</code>/<code>.lrc</code> files — and album folders with only <code>Disc NN</code> subfolders where disc 1 is missing.</li>
-        <li><em>Find missing tracks</em> — compare local counts to the MB release totals; incomplete albums land on the <strong>Completions</strong> page with the missing track titles.</li>
+    <section id="import" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Import files</h2>
+      <p class="text-base leading-relaxed">Use <a class="underline" href="/import">Import</a> to upload files or queue a folder visible to the container. Choose preview mode for a folder import to inspect tags and paths without changing audio. Track jobs in Activity; resolve uncertain results in Review.</p>
+    </section>
+
+    <section id="flow" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Tagging workflow</h2>
+      <pre class="overflow-x-auto border border-[#465046] bg-[#0B0D0B] p-4 text-base text-[#E8EEE8]">Import audio
+  → Read existing tags and filename clues
+  → MusicBrainz text search
+  → AcoustID fingerprint fallback when needed
+  → Score candidates and choose the best match
+  → Fetch release data, cover art, and configured lyrics
+  → Apply optional formatting and write tags
+  → Move the file to the library
+  → Send ambiguous or unsafe work to Review</pre>
+      <p class="text-base leading-relaxed text-[#A6B0A6]">High-confidence matches can flow through automatically. Low scores, missing data, destination conflicts, and dry-run work need review rather than a guess.</p>
+    </section>
+
+    <section id="dashboard" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Overview</h2>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Library summary</strong> — indexed track, album, and artist totals.</li>
+        <li><strong>Recent work</strong> — recent jobs and progress; open Activity for the full log.</li>
+        <li><strong>Import</strong> — upload audio or open the re-tag workflow.</li>
+        <li><strong>Library Health</strong> — coverage and findings that need attention.</li>
       </ul>
-    </li>
-    <li><strong>Completions link</strong> — the amber tab jumps to the Completions page (library health: missing tracks, duplicates, lyrics/cover/genre gaps, untagged files, tag problems). The old <code>/library/incomplete</code> URL redirects there.</li>
-    <li><strong>Track table</strong> — click any column header to sort. Use the per-row checkboxes plus "Re-tag selected" to enqueue specific tracks. Choose your page size (10 / 25 / 50 / 100 / 200). The <code>×</code> at the end of a row removes a stuck entry from the DB only — the file is never touched, and a re-scan re-adds it.</li>
-    <li><strong>Edit a track</strong> — opens a modal with every field editable by hand. The header has <strong>protect</strong> (exempts the track from library actions overwriting your edit) and <strong>fetch lyrics</strong> (configured providers, this track only) buttons. A <strong>link to album</strong> picker lets you attach the track to an album already in your library — it copies that album's album, album artist, disc/track totals, and MusicBrainz album IDs onto the track with no new MusicBrainz lookup; title, artist, and track number are left as you have them.</li>
-  </ul>
-</section>
+    </section>
 
-<section id="completions" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">6b. Completions</h3>
-  <p class="text-sm text-[#cfcfcf]">The Completions page (<code>/completions</code>, or <code>g</code> <code>m</code>) is the library-health report: what's missing or doubled, with links into fixes. It never moves or deletes files.</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Live sections</strong> (query the index on every load): songs without lyrics (per-row configured-provider fetch), untagged files (no MusicBrainz ids — run Retag), duplicate tracks (same MB recording, or same artist/title with durations within 3 s) plus album folders that look like twins, and tag problems (missing core fields, mojibake, impossible track/disc numbers).</li>
-    <li><strong>Snapshot sections</strong> (refreshed by background jobs via the buttons at the top): incomplete albums — local track count below the MusicBrainz release total, with the missing titles ("missing tracks" refresh, uses the network) — and missing cover art / missing genres ("covers/genres" refresh: a read-only scan of every file). Snapshot rows show when they were checked and can be dismissed.</li>
-    <li><strong>Summary tiles</strong> — coverage meters for lyrics, tagged, covers and genres, plus incomplete/duplicate counts; each tile jumps to its section.</li>
-  </ul>
-</section>
+    <section id="keyboard" class="space-y-3">
+      <span id="keyboard-shortcuts"></span>
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Keyboard shortcuts</h2>
+      <p class="text-base leading-relaxed">Terminal-style shortcuts are off by default and enabled only in this browser from the navigation menu. The preference is stored locally in the browser, not in application settings. Native Enter, Space, and Escape keep their normal behavior.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><code>/</code> — focus the current page's search or filter field.</li>
+        <li><code>g</code> then a letter — navigate: <code>o</code> Overview, <code>t</code> Tracks, <code>r</code> Review, <code>a</code> Activity, <code>c</code> Change History, <code>h</code> Library Health, <code>s</code> Settings, <code>p</code> Schedules, <code>i</code> Import.</li>
+        <li><code>a</code> — apply the hovered Review item; <code>r</code> — requeue an eligible ingest job from its detail page. These page actions are also off unless shortcuts are enabled.</li>
+      </ul>
+    </section>
 
-<section id="review" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">7. Queue — review section</h3>
-  <p class="text-sm text-[#cfcfcf]">Review and Jobs now live together on the <strong>Queue</strong> page (the old <code>/review</code> and <code>/jobs</code> URLs redirect there). A file lands in the review section when it scored below the threshold, no candidate was found, the destination already exists, RELEASETYPE was missing, or dry-run mode was on. From there you can:</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li>Search MusicBrainz manually by title / artist / album or a pasted MB URL / ID — click <strong>Search</strong> (or press Enter in any field) to run the query.</li>
-    <li>Pick any of the top candidates and apply.</li>
-    <li>Override RELEASETYPE, upload custom cover art, or pick a different cover-art thumbnail.</li>
-    <li>Resolve conflicts with <strong>Replace</strong>, <strong>Rename</strong>, or <strong>Skip</strong>.</li>
-    <li>Bulk-select rows and click <strong>Apply top candidate</strong> to clear them in one go.</li>
-  </ul>
-</section>
+    <section id="settings" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Settings</h2>
+      <p class="text-base leading-relaxed">Settings are grouped by task, with a section index at the top. Advanced disclosures keep less-common controls available without hiding them from the form or preventing checked values from being saved.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Ingest &amp; identification</strong> — AcoustID fallback, confidence threshold, watcher, dry-run, and network limits.</li>
+        <li><strong>Lyrics &amp; artwork</strong> — accepted lyric timing tiers, fallback providers, keep-existing behavior, and cover overwrite rules.</li>
+        <li><strong>Tag formatting &amp; genres</strong> — casing and grammar rules, genre filtering, per-field separators, and fields to omit.</li>
+        <li><strong>File naming &amp; folders</strong> — filename and disc-folder templates, artist splitting, edition suffixes, and cleanup quarantine path. Token buttons insert placeholders and previews update as you type.</li>
+        <li><strong>Scan filters</strong> — filename regular expressions, excluded directories, and excluded files. Clear all asks for confirmation before removing all entries.</li>
+        <li><strong>Integrations</strong> — ReplayGain tool, webhooks, and optional MusicBrainz connection overrides.</li>
+        <li><strong>System &amp; time zone</strong> — log verbosity and displayed time. Docker's <code>TZ</code> variable wins and locks the in-app timezone field.</li>
+      </ul>
+      <p class="text-base text-[#A6B0A6]">A per-run dry-run choice is separate from the global default. Unchecked checkboxes intentionally save as off.</p>
+    </section>
 
-<section id="jobs" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">8. Queue — jobs section</h3>
-  <p class="text-sm text-[#cfcfcf]">The jobs section of the Queue page shows every queued / processed file with pagination and per-row cancel/requeue. Background work — library scans, retag runs, lyrics/cover fetches and scheduled runs — also appears here with a kind badge, a persistent log, and <code>n/total</code> progress. A running task can be stopped from its row (or the <em>stop</em> control on the progress line); work done so far is kept and the job is marked skipped. A thin progress line under the nav (visible on every page) shows the percentage, item counts and the file currently being processed. Bulk controls:</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Cancel all queued</strong> — mark every queued (not-yet-started) job as skipped.</li>
-    <li><strong>Clear completed / errors</strong> — delete rows of that status.</li>
-    <li><strong>Clear Review Queue</strong> — delete every needs-review row.</li>
-    <li><strong>Clear all</strong> — delete every job row that is not currently in-flight.</li>
-  </ul>
-</section>
+    <section id="library" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Find &amp; fix library issues</h2>
+      <p class="text-base leading-relaxed">Use <a href="/library" class="underline">Tracks</a> to browse indexed files and <a href="/completions" class="underline">Library Health</a> to find gaps and likely problems. Library Tools queues focused maintenance and read-only reports.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Scan</strong> — refresh the database from on-disk tags. Run after editing tags outside dragontag.</li>
+        <li><strong>Re-tag</strong> — run files through identification, tag writing, and canonical moves. Files in an album folder are identified as a unit so release-level tags stay consistent. Uncertain matches or unsafe destinations go to Review.</li>
+        <li><strong>Organize</strong> — move files to canonical artist/album paths without re-tagging. No files are deleted.</li>
+        <li><strong>Recovery</strong> — Scan → Re-tag → Cleanup (Apply) can repair stale indexes, align split albums, and merge leftover folder twins.</li>
+        <li><strong>Extract embedded covers</strong> — write a <code>cover.jpg</code> when an album has embedded art but no sidecar.</li>
+        <li><strong>Fetch cover art</strong> — use the MusicBrainz release ID to look up Cover Art Archive art.</li>
+        <li><strong>Fetch lyrics</strong> — use configured providers and timing tiers without re-identifying the track.</li>
+        <li><strong>Tag advisories</strong> — re-run the explicit-content classifier on embedded lyrics.</li>
+        <li><strong>Fix genres</strong> — fill missing genres from MusicBrainz community tags; existing genres are not overwritten.</li>
+        <li><strong>Cleanup</strong> — report or apply strict case/punctuation artist-folder and edition-suffix album-folder merges. On apply, eligible leftovers move to the quarantine folder. Only byte-identical duplicate covers are quarantined. <span class="text-[#FFB4B4]">Nothing is deleted and audio is never quarantined.</span></li>
+        <li><strong>Recompute ReplayGain</strong> — run rsgain or loudgain per album when installed.</li>
+        <li><strong>Verify file integrity</strong> — open files through mutagen and report unreadable files.</li>
+        <li><strong>Validate tags</strong> — report missing core tags, encoding problems, and impossible track/disc values.</li>
+        <li><strong>Find duplicates</strong> — report likely duplicates by MusicBrainz recording ID or matching artist/title/duration.</li>
+        <li><strong>Prune junk and empty folders</strong> — remove OS litter and empty directories; reports dead folders and missing disc-one layouts.</li>
+        <li><strong>Find missing tracks</strong> — compare local counts to release totals and refresh Library Health.</li>
+      </ul>
+      <p class="text-base leading-relaxed">Open a track to edit tags, protect it from overwrite, fetch lyrics, or link it to an existing album. In Library Tools, <strong>Repair TTML</strong> fixes paragraph starts across all libraries, skipping protected tracks and excluded paths. See the job log in Activity for results.</p>
+    </section>
 
-<section id="changes" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">9. Changes &amp; revert</h3>
-  <p class="text-sm text-[#cfcfcf]">Every pipeline tag-write records a full pre-write snapshot. From the Changes page you can:</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Revert</strong> — restore the original tags in place and remove the <code>cover.jpg</code> dragontag created. The job can be requeued afterwards to re-tag.</li>
-    <li><strong>Move back</strong> — return the file to its pre-pipeline directory. The restored path is automatically added to the excluded files (Settings → Scan filters) so the watcher doesn't immediately re-ingest it.</li>
-    <li><strong>Clear all</strong> — wipe the audit log (files are untouched, but revert/move-back is then no longer possible for those entries).</li>
-  </ul>
-  <p class="text-sm text-[#8a8a8a]">Retention is configurable in Settings → Maintenance (default 500, <code>0</code> = unlimited).</p>
-</section>
+    <section id="completions" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Library Health</h2>
+      <p class="text-base leading-relaxed">Library Health is at <code>/completions</code>. It reports problems and links to fixes; viewing or dismissing a finding does not move or delete files.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Live findings</strong> — missing lyrics, untagged files, duplicate tracks/folders, and tag problems.</li>
+        <li><strong>Snapshots</strong> — incomplete albums, missing covers, and missing genres, refreshed by background tasks.</li>
+        <li><strong>Summary</strong> — coverage tiles jump to their corresponding findings.</li>
+      </ul>
+    </section>
 
-<section id="schedule" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">10. Schedule</h3>
-  <p class="text-sm text-[#cfcfcf]">The Schedule tab runs any maintenance task on a standard 5-field cron expression (UTC): scan, organize, re-tag a folder (with optional dry-run), fetch lyrics, fetch covers, cleanup, or backup. As you type a cron expression the form shows a plain-English description ("At 06:00, only on Tuesday"), also shown on every schedule row. Each schedule shows its next and last run; <strong>Run now</strong> fires it immediately, and runs appear on the Queue page like any other task. A run is skipped if the previous run of the same kind is still going.</p>
-  <p class="text-sm text-[#8a8a8a]">Examples: <code>0 3 * * *</code> daily at 03:00 · <code>0 */6 * * *</code> every 6 hours · <code>0 4 * * 0</code> Sundays at 04:00.</p>
-</section>
+    <section id="review" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Review</h2>
+      <p class="text-base leading-relaxed">Open <a class="underline" href="/queue?view=review">Review</a> to handle files that scored below the threshold, had no safe match, encountered a destination conflict, lacked required release data, or ran in dry-run mode.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li>Search MusicBrainz by title, artist, album, or a pasted MusicBrainz URL/ID.</li>
+        <li>Choose a candidate and apply it, or override release type and cover art.</li>
+        <li>Resolve destination conflicts with Replace, Rename, or Skip.</li>
+        <li>Bulk-select rows and apply the top candidate where appropriate.</li>
+      </ul>
+      <p class="text-base text-[#A6B0A6]">When a match or destination is uncertain, review it rather than letting a guess overwrite or move a file.</p>
+    </section>
 
-<section id="backup" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">11. Backup &amp; restore</h3>
-  <p class="text-sm text-[#cfcfcf]"><strong>Settings → Backup</strong> downloads a versioned tarball containing the SQLite database (a consistent snapshot, safe while the app runs), <code>settings.json</code>, the password hash and the AcoustID key, with a manifest and per-file checksums. The last 10 backups are also kept in <code>/config/backups</code>, and backups can be scheduled (§10).</p>
-  <p class="text-sm text-[#cfcfcf]">Restoring validates the bundle first (manifest, checksums, database integrity check, settings schema), drains in-flight web requests, and refuses while jobs are active; the previous files are kept beside the new ones as <code>*.pre-restore</code>. A container restart afterwards is recommended. If the UI can't boot, stop the app before restoring from the command line—the offline tool cannot pause live work. Restore coordination is process-local, so stop all app processes when multiple processes share <code>/config</code>:</p>
-  <pre class="text-xs bg-black border border-[#242424] p-2 overflow-x-auto text-[#cfcfcf]">python -m dragontag.tools.restore_backup /config/backups/dragontag-backup-XXXX.tar.gz</pre>
-</section>
+    <section id="jobs" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Maintain background work</h2>
+      <p class="text-base leading-relaxed"><a class="underline" href="/queue">Activity</a> shows queued and completed work, logs, progress, and scheduled runs. Open an activity row for details. Stop a running task when needed; completed work is kept and the task is marked skipped.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Cancel all queued</strong> — mark not-yet-started jobs as skipped; running tasks are not stopped.</li>
+        <li><strong>Clear done / failed records</strong> — remove job records and their unresolved review drafts. Files, Change History, and submitted contribution outcomes remain.</li>
+        <li><strong>Clear review records</strong> — remove needs-review rows and unresolved saved review state; audio files and submitted contribution outcomes remain.</li>
+        <li><strong>Clear all non-active records</strong> — remove eligible finished, failed, skipped, and needs-review rows; queued or running work is kept.</li>
+      </ul>
+    </section>
 
-<section id="formatting" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">12. Smart formatting</h3>
-  <p class="text-sm text-[#cfcfcf]">Three independent toggles under Settings → Smart formatting:</p>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Title Case</strong> — capitalizes the first/last word and any non-article/preposition. Acronyms are preserved.</li>
-    <li><strong>Wrap trailing qualifiers</strong> — <code>"Song Live"</code> → <code>"Song (Live)"</code> and similar for Remix, Edit, Demo, Acoustic, etc.</li>
-    <li><strong>Grammar correction</strong> — fixes ALL-CAPS strings, inserts missing apostrophes in common contractions and possessives, and normalizes spacing around punctuation. Example: <code>"I DONT LIKE PEOPLES SHIT"</code> → <code>"I Don't Like People's Shit"</code>.</li>
-  </ul>
-</section>
+    <section id="changes" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Undo and Change History</h2>
+      <p class="text-base leading-relaxed">Every pipeline tag write records the prior tags in <a class="underline" href="/changes">Change History</a>.</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Revert</strong> — restore the original tags in place and remove a <code>cover.jpg</code> created by that change. It does not move the audio file back.</li>
+        <li><strong>Move back</strong> — return the file to its original directory. The path is added to Settings → Scan filters so it is not immediately re-ingested.</li>
+      </ul>
+      <p class="text-base leading-relaxed text-[#A6B0A6]">Clearing Activity does not clear Change History. History retention is configured in Settings.</p>
+    </section>
 
-<section id="reference" class="space-y-3">
-  <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">13. Reference</h3>
+    <section id="schedule" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Schedule</h2>
+      <p class="text-base leading-relaxed">Schedules use standard five-field cron expressions. They run in the display timezone shown on the Schedules page, not necessarily UTC. The current task types are Scan, Organize, Fetch lyrics, Fetch covers, Cleanup, and Backup. Re-tag and retired batch task types are intentionally not available for unattended schedules.</p>
+      <p class="text-base leading-relaxed">Each schedule shows its next run, last run, skipped time, parameters, and status. Use Run now for an immediate run, Enable/Disable to pause a schedule, or Delete to remove it. A run is skipped if the same task kind is already running; started work appears on Activity.</p>
+      <p class="text-base">Examples: <code>0 3 * * *</code> daily at 03:00 · <code>0 */6 * * *</code> every 6 hours · <code>0 4 * * 0</code> Sundays at 04:00.</p>
+    </section>
 
-  <h4 class="text-sm text-[#cfcfcf] mt-3 font-bold">Environment variables</h4>
-  <table class="w-full text-xs">
-    <thead>
-      <tr class="text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]"><th class="text-left pb-2 pr-4">variable</th><th class="text-left pb-2 pr-4">default</th><th class="text-left pb-2">description</th></tr>
-    </thead>
-    <tbody class="text-[#cfcfcf]">
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_USERNAME</td><td class="py-1 pr-4">admin</td><td class="py-1">Web UI login username</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_PASSWORD_FILE</td><td class="py-1 pr-4">—</td><td class="py-1">Path to argon2 hash (Docker secret)</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_PASSWORD</td><td class="py-1 pr-4">—</td><td class="py-1">Plain-text password (dev only)</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_ACOUSTID_KEY_FILE</td><td class="py-1 pr-4">—</td><td class="py-1">AcoustID API key file</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_SESSION_SECRET_FILE</td><td class="py-1 pr-4">—</td><td class="py-1">Session signing secret file</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_LIBRARY_PATH</td><td class="py-1 pr-4">/library</td><td class="py-1">Library root directory</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_DROP_PATH</td><td class="py-1 pr-4">/drop</td><td class="py-1">Watched ingest folder</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">DRAGONTAG_CONFIG_PATH</td><td class="py-1 pr-4">/config</td><td class="py-1">Config directory (DB + settings.json)</td></tr>
-      <tr><td class="py-1 pr-4 text-[#c7f0c7]">TZ</td><td class="py-1 pr-4">UTC</td><td class="py-1">Timezone for displayed timestamps. Locks the Settings → Time zone field when set</td></tr>
-    </tbody>
-  </table>
+    <section id="backup" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Backup and restore</h2>
+      <p class="text-base leading-relaxed">Settings → Backup &amp; restore downloads a versioned archive containing a consistent SQLite snapshot, <code>settings.json</code>, the password hash, AcoustID key, manifest, and per-file checksums. The last 10 archives are kept in <code>/config/backups</code>; Backup can also run on a schedule.</p>
+      <p class="text-base leading-relaxed text-[#FFB4B4]"><strong>Restore replaces the current database and configuration</strong> with the contents of the selected archive. Review the archive name before confirming. Validation checks the manifest, checksums, database integrity, and settings schema; restore is refused while jobs are active. The old files are retained beside the replacements as <code>*.pre-restore</code>, but download a backup first if you need to preserve current state.</p>
+      <p class="text-base leading-relaxed">A container restart afterwards is recommended. If the UI cannot boot, stop the app before using the offline tool. Restore coordination is process-local, so stop every app process sharing <code>/config</code>:</p>
+      <pre class="overflow-x-auto border border-[#465046] bg-[#0B0D0B] p-3 text-base text-[#E8EEE8]">python -m dragontag.tools.restore_backup /config/backups/dragontag-backup-XXXX.tar.gz</pre>
+    </section>
 
-  <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">File formats</h4>
-  <p class="text-sm text-[#cfcfcf]">Supported: <code class="text-xs">.flac</code> <code class="text-xs">.mp3</code> <code class="text-xs">.wav</code> <code class="text-xs">.m4a</code> <code class="text-xs">.mp4</code></p>
-  <p class="text-sm text-[#8a8a8a]">FLAC uses Vorbis Comments. MP3/WAV use ID3v2.4 with TXXX frames for custom fields. MP4/M4A use standard atoms with <code class="text-xs">----:com.apple.iTunes:&lt;NAME&gt;</code> for custom fields — Picard-compatible.</p>
+    <section id="formatting" class="space-y-3">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Smart formatting</h2>
+      <p class="text-base">The independent options are under Settings → Tag formatting &amp; genres:</p>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>Title Case</strong> — capitalizes first and last words and non-articles; acronyms are preserved.</li>
+        <li><strong>Wrap trailing qualifiers</strong> — <code>Song Live</code> becomes <code>Song (Live)</code>, and similarly for Remix, Edit, Demo, and Acoustic.</li>
+        <li><strong>Grammar correction</strong> — fixes ALL-CAPS strings, common contractions and possessives, and punctuation spacing. For example, <code>I DONT LIKE PEOPLES SHIT</code> becomes <code>I Don't Like People's Shit</code>.</li>
+      </ul>
+    </section>
 
-  <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">Lyrics</h4>
-  <p class="text-sm text-[#cfcfcf]">Automatic lookup tries LiriQo's Apple Music result first, then the selected fallback providers. Settings control whether native word/character timing, line sync, and plain text are accepted. Readable lyrics stay in the format's usual lyric field; timed data is stored separately as <code class="text-xs">LYRICS_TTML</code> (plus ID3 <code class="text-xs">SYLT</code> on MP3/WAV). Skip-if-embedded also carries existing lyrics and timing through full re-tags.</p>
+    <section id="reference" class="space-y-4">
+      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Operator reference</h2>
 
-  <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">Template tokens</h4>
-  <table class="w-full text-xs">
-    <thead>
-      <tr class="text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]"><th class="text-left pb-2 pr-4">token</th><th class="text-left pb-2">example</th></tr>
-    </thead>
-    <tbody class="text-[#cfcfcf]">
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">{track:02d}</td><td class="py-1">01, 02, 12</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">{disc}</td><td class="py-1">1, 2</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">{title}</td><td class="py-1">Song Title</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">{artist}</td><td class="py-1">Artist Name</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">{ext}</td><td class="py-1">flac, mp3</td></tr>
-      <tr class="border-b border-[#141414]"><td class="py-1 pr-4 text-[#c7f0c7]">{tracktotal}</td><td class="py-1">12</td></tr>
-      <tr><td class="py-1 pr-4 text-[#c7f0c7]">{disctotal}</td><td class="py-1">2</td></tr>
-    </tbody>
-  </table>
+      <h3 class="text-base font-semibold">Environment variables</h3>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[42rem] text-base">
+          <thead><tr class="border-b border-[#465046] text-left text-[#A6B0A6]"><th class="py-2 pr-4">Variable</th><th class="pr-4">Default</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_USERNAME</td><td class="pr-4">admin</td><td>Web UI login username</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_PASSWORD_FILE</td><td class="pr-4">—</td><td>Path to an Argon2 hash, for example a Docker secret</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_PASSWORD</td><td class="pr-4">—</td><td>Plain-text password (development only)</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_ACOUSTID_KEY_FILE</td><td class="pr-4">—</td><td>AcoustID API key file</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_SESSION_SECRET_FILE</td><td class="pr-4">—</td><td>Session signing secret file</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_LIBRARY_PATH</td><td class="pr-4">/library</td><td>Library root directory</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_DROP_PATH</td><td class="pr-4">/drop</td><td>Watched drop directory</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">DRAGONTAG_CONFIG_PATH</td><td class="pr-4">/config</td><td>Configuration directory (database and settings)</td></tr>
+            <tr><td class="py-2 pr-4 text-[#C7F0C7]">TZ</td><td class="pr-4">UTC</td><td>Timezone for displayed timestamps and cron; locks the Settings timezone field</td></tr>
+          </tbody>
+        </table>
+      </div>
 
-  <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">Review reasons</h4>
-  <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>low_score</strong> — Best candidate scored below threshold</li>
-    <li><strong>no_match</strong> — Neither MB search nor AcoustID returned anything</li>
-    <li><strong>destination_conflict</strong> — Target path already exists</li>
-    <li><strong>cover_fetch_failed</strong> — Cover Art Archive was unreachable; retry to fetch art</li>
-    <li><strong>missing_releasetype</strong> — MusicBrainz has no primary type for the release group</li>
-    <li><strong>dry_run</strong> — Dry-run mode is active</li>
-    <li><strong>destination_unresolved</strong> — The library directory scan failed mid-move (flaky network share); moving anyway could create a case-twin folder, so the file stayed put — retry from review once the share is healthy</li>
-    <li><strong>album_mismatch</strong> — The rest of this file's album folder matched a MusicBrainz release this file isn't on (bonus track, misfiled single); pick its release manually</li>
-  </ul>
+      <h3 class="text-base font-semibold">File formats</h3>
+      <p class="text-base">Supported: <code>.flac</code>, <code>.mp3</code>, <code>.wav</code>, <code>.m4a</code>, and <code>.mp4</code>.</p>
+      <p class="text-base leading-relaxed text-[#A6B0A6]">FLAC uses Vorbis Comments. MP3/WAV use ID3v2.4 with TXXX frames for custom fields. MP4/M4A use standard atoms and <code>----:com.apple.iTunes:&lt;NAME&gt;</code> for custom fields — Picard-compatible.</p>
 
-  <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">Webhook</h4>
-  <p class="text-sm text-[#cfcfcf]">Configure a Discord webhook (or any HTTP endpoint) in Settings → Webhook. Use the <strong>Test</strong> button to verify connectivity. Payloads are Discord-compatible embeds sent via HTTP POST and fire on a daemon thread so they cannot block the pipeline.</p>
-</section>
+      <h3 class="text-base font-semibold">Lyrics</h3>
+      <p class="text-base leading-relaxed">Automatic lookup tries LiriQo's Apple Music result first, then selected fallback providers. Settings choose which timing tiers are accepted. Readable lyrics use the format's usual lyric field; timed data is stored as <code>LYRICS_TTML</code> (and ID3 <code>SYLT</code> on MP3/WAV). Skip-if-embedded carries existing lyrics and timing through full re-tags.</p>
 
+      <h3 class="text-base font-semibold">Filename template tokens</h3>
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[24rem] text-base">
+          <thead><tr class="border-b border-[#465046] text-left text-[#A6B0A6]"><th class="py-2 pr-4">Token</th><th>Example</th></tr></thead>
+          <tbody class="text-[#E8EEE8]">
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">{track:02d}</td><td>01, 02, 12</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">{disc}</td><td>1, 2</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">{title}</td><td>Song Title</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">{artist}</td><td>Artist Name</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">{ext}</td><td>flac, mp3</td></tr>
+            <tr class="border-b border-[#465046]"><td class="py-2 pr-4 text-[#C7F0C7]">{tracktotal}</td><td>12</td></tr>
+            <tr><td class="py-2 pr-4 text-[#C7F0C7]">{disctotal}</td><td>2</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="text-base font-semibold">Review reasons</h3>
+      <ul class="list-inside list-disc space-y-2 text-base">
+        <li><strong>low_score</strong> — best candidate scored below threshold.</li>
+        <li><strong>no_match</strong> — neither MusicBrainz nor AcoustID returned a usable match.</li>
+        <li><strong>destination_conflict</strong> — target path already exists.</li>
+        <li><strong>cover_fetch_failed</strong> — Cover Art Archive was unreachable; retry to fetch art.</li>
+        <li><strong>missing_releasetype</strong> — MusicBrainz has no primary release-group type.</li>
+        <li><strong>dry_run</strong> — dry-run mode is active.</li>
+        <li><strong>destination_unresolved</strong> — library scanning failed during the move, so dragontag left the file in place rather than risk a case-twin folder.</li>
+        <li><strong>destination_unsafe</strong> — the destination could not be used safely; the file was not moved.</li>
+        <li><strong>album_mismatch</strong> — the rest of the album folder matched a release this file is not on; select the right release manually.</li>
+        <li><strong>duplicate_detected</strong> — a likely matching recording is already in the library; confirm before applying another copy.</li>
+      </ul>
+
+      <h3 class="text-base font-semibold">Webhooks</h3>
+      <p class="text-base leading-relaxed">Configure a Discord-compatible webhook or HTTP endpoint in Settings → Integrations. Use Test webhook to check connectivity. Payloads are sent by HTTP POST on a background thread so delivery cannot block the pipeline.</p>
+    </section>
+  </div>
 </div>
 
 <script>
-  // ── "/" focuses the filter above (global data-dt-search hook); typing in it
-  // hides sections that don't contain the query. "a" opens the API reference. ──
   (() => {
     const input = document.getElementById('docs-search');
-    const sections = Array.from(document.querySelectorAll('section[id]'));
+    const sections = Array.from(document.querySelectorAll('#docs-sections > section[id]'));
     input.addEventListener('input', () => {
-      const q = input.value.trim().toLowerCase();
-      sections.forEach(s => {
-        s.style.display = !q || s.textContent.toLowerCase().includes(q) ? '' : 'none';
+      const query = input.value.trim().toLowerCase();
+      sections.forEach(section => {
+        section.hidden = !!query && !section.textContent.toLowerCase().includes(query);
       });
     });
-    dtKeys.register('a', () => { window.location.href = '/api-docs'; });
   })();
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>/</b> search docs</span>
-  <span class="dt-key"><b>a</b> api-docs</span>
-  <span class="dt-status-note">man dragontag &middot; /openapi.json</span>
 {% endblock %}

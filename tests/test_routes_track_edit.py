@@ -11,7 +11,7 @@ from sqlmodel import select
 from dragontag.app.config import settings, store
 from dragontag.app.db import session
 from dragontag.app.identify import musicbrainz as mbq
-from dragontag.app.main import app, require_auth
+from dragontag.app.main import _existing_albums, app, require_auth
 from dragontag.app.models import LibraryFolder, Track
 
 
@@ -54,13 +54,85 @@ def track(tmp_path):
         s.commit()
 
 
-def test_edit_modal_renders(client, track):
+def test_edit_partial_renders_inspector_with_postable_album_choice(client, track):
     tid, _ = track
-    resp = client.get(f"/library/tracks/{tid}/edit")
+    with session() as s:
+        folder_id = s.get(Track, tid).library_folder_id
+    resp = client.get(
+        f"/library/tracks/{tid}/edit",
+        params={
+            "folder_id": str(folder_id), "q": "Old Artist", "page": "2",
+            "page_size": "25", "sort": "title", "dir": "desc",
+        },
+        headers={"HX-Request": "true"},
+    )
     assert resp.status_code == 200
-    assert b"edit track" in resp.content
-    assert b'<dialog id="track-edit-dialog"' in resp.content
-    assert b'aria-labelledby="track-edit-title"' in resp.content
+    assert b"track inspector" in resp.content
+    assert b'<dialog' not in resp.content
+    assert b'name="album_index"' in resp.content
+    assert b'name="mb_album_id"' in resp.content
+    assert b'name="album"' in resp.content
+    assert b'name="album_artist"' in resp.content
+    assert f'name="folder_id" value="{folder_id}"'.encode() in resp.content
+    assert b'name="q" value="Old Artist"' in resp.content
+    assert b'name="page" value="2"' in resp.content
+    assert b'name="page_size" value="25"' in resp.content
+    assert b'name="sort" value="title"' in resp.content
+    assert b'name="dir" value="desc"' in resp.content
+
+
+def test_library_browse_and_inspector_preserve_list_context(client, track):
+    tid, _ = track
+    with session() as s:
+        row = s.get(Track, tid)
+        folder_id = row.library_folder_id
+
+    params = {
+        "folder_id": str(folder_id), "q": "Old Artist", "page": "1",
+        "page_size": "25", "sort": "title", "dir": "desc",
+    }
+    response = client.get("/library", params=params)
+    assert response.status_code == 200
+    assert 'href="/library/tools?folder_id=' in response.text
+    assert 'hx-get="/library/tracks/' in response.text
+    assert "q=Old%20Artist" in response.text or "q=Old+Artist" in response.text
+
+    detail = client.get("/library", params={**params, "track_id": str(tid)})
+    assert detail.status_code == 200
+    assert "Back to tracks" in detail.text
+    assert "Old Album" in {album["album"] for album in detail.context["albums"]}
+    assert 'name="sort" value="title"' in detail.text
+    assert 'name="dir" value="desc"' in detail.text
+
+
+def test_edit_error_keeps_form_values_and_list_context(client, track, monkeypatch):
+    tid, _ = track
+    with session() as s:
+        folder_id = s.get(Track, tid).library_folder_id
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_basic_tags",
+        fail_write,
+    )
+
+    response = client.post(
+        f"/library/tracks/{tid}/edit",
+        data={
+            "title": "Unsaved title", "artist": "Artist", "album": "Album",
+            "folder_id": str(folder_id), "q": "Old Artist", "page": "2",
+            "page_size": "25", "sort": "title", "dir": "desc",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "tag write failed: disk full" in response.text
+    assert 'name="title" value="Unsaved title"' in response.text
+    assert 'name="q" value="Old Artist"' in response.text
+    assert 'name="page" value="2"' in response.text
+    assert 'name="sort" value="title"' in response.text
 
 
 def test_edit_save_updates_partial_tags_only(client, track, monkeypatch):
@@ -181,9 +253,13 @@ def test_link_album_copies_fields_from_existing_album(client, track, monkeypatch
         lambda path, **fields: written.update(path=path, fields=fields),
     )
 
+    album_index = next(
+        i for i, album in enumerate(_existing_albums())
+        if album["mb_album_id"] == "album-mbid"
+    )
     resp = client.post(
         f"/library/tracks/{tid}/link-album",
-        data={"mb_album_id": "album-mbid"},
+        data={"album_index": str(album_index)},
     )
     assert resp.status_code == 303
     assert written["path"] == p

@@ -1,135 +1,175 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Schedule{% endblock %}
+{% block title %}dragontag | Schedules{% endblock %}
+
+{% macro folder_name(folder_id, folders) -%}
+  {% set match = namespace(value=none) %}
+  {% for folder in folders %}
+    {% if folder.id == folder_id %}{% set match.value = folder.label or folder.path %}{% endif %}
+  {% endfor %}
+  {{ match.value or ('Library folder #' ~ folder_id) }}
+{%- endmacro %}
+
 {% block content %}
-<div class="flex items-center gap-2 mb-3">
-  <span class="text-[#c7f0c7]">&#9656;</span>
-  <h2 class="font-bold text-lg">schedule</h2>
-  <span class="text-[#5a5a5a] text-xs">cron tasks</span>
-</div>
-<p class="text-[#8a8a8a] text-xs mb-4 max-w-3xl">Run library tasks automatically on a cron schedule. Scheduled runs appear on the
-Queue page like any other task. Times are interpreted in the display timezone ({{ tz_name }}).</p>
+<div class="mx-auto max-w-6xl space-y-5">
+  <header class="space-y-2">
+    <h1 class="text-xl font-bold">Schedules</h1>
+    <p class="text-base leading-relaxed text-[#A6B0A6]">
+      Run supported library and maintenance tasks on a five-field cron cadence.
+      Cron times and displayed timestamps use <strong class="text-[#E8EEE8]">{{ tz_name }}</strong>.
+      Scheduled work also appears on Activity.
+    </p>
+  </header>
 
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4 mb-4">
-  <span class="dt-label">new schedule</span>
-  <form method="post" action="/schedule" class="space-y-2 text-sm"
-        x-data="{ type: 'scan' }">
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-      <label class="block">
-        <span class="text-[#8a8a8a] text-xs">Name</span>
-        <input name="name" placeholder="Nightly scan" class="mt-1 w-full p-2 bg-black border border-[#2a2a2a] focus:outline-none">
-      </label>
-      <label class="block" x-data="cronDescribe()">
-        <span class="text-[#8a8a8a] text-xs">Cron expression</span>
-        <input name="cron" required placeholder="0 3 * * *"
-               @input.debounce.300ms="describe($event.target.value)"
-               class="mt-1 w-full p-2 bg-black border border-[#2a2a2a] text-[#c7f0c7] focus:outline-none">
-        <span class="block mt-1 text-xs" x-cloak x-show="text"
-              :class="valid ? 'text-[#c7f0c7]' : 'text-[#ffb4b4]'" x-text="text"></span>
-      </label>
-      <label class="block">
-        <span class="text-[#8a8a8a] text-xs">Task</span>
-        <select name="task_type" x-model="type" class="mt-1 w-full p-2 bg-black border border-[#2a2a2a] focus:outline-none">
-          {% for key, label in task_types.items() %}
-          <option value="{{ key }}">{{ label }}</option>
-          {% endfor %}
-        </select>
-      </label>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-      <label class="block" x-show="['scan','organize','fetch_lyrics','fetch_covers','cleanup'].includes(type)">
-        <span class="text-[#8a8a8a] text-xs">Library folder</span>
-        <select name="folder_id" class="mt-1 w-full p-2 bg-black border border-[#2a2a2a] focus:outline-none">
-          {% for f in folders %}
-          <option value="{{ f.id }}">{{ f.label or f.path }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label class="block md:col-span-2" x-show="type === 'retag'">
-        <span class="text-[#8a8a8a] text-xs">Source path</span>
-        <input name="source_path" placeholder="/path/to/folder" class="mt-1 w-full p-2 bg-black border border-[#2a2a2a] focus:outline-none">
-      </label>
-      <label class="flex items-end gap-2 text-xs text-[#8a8a8a] pb-1" x-show="type === 'retag'">
-        <input type="checkbox" name="dry_run"> Dry run
-      </label>
-      <label class="flex items-end gap-2 text-xs text-[#8a8a8a] pb-1" x-show="type === 'cleanup'">
-        <input type="checkbox" name="apply"> Apply (merge + quarantine)
-      </label>
-    </div>
-    <div class="text-xs text-[#5a5a5a]">
-      Examples: <code class="text-[#cfcfcf]">0 3 * * *</code> daily at 03:00 · <code class="text-[#cfcfcf]">0 */6 * * *</code> every 6 hours ·
-      <code class="text-[#cfcfcf]">0 4 * * 0</code> Sundays at 04:00 · <code class="text-[#cfcfcf]">*/30 * * * *</code> every 30 minutes
-    </div>
-    <button class="px-4 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] text-sm hover:bg-[#0f140f]">[ + add schedule ]</button>
-  </form>
-</div>
+  <section class="dt-panel space-y-4 p-4">
+    <h2 class="dt-label text-base">New schedule</h2>
+    <form method="post" action="/schedule" class="space-y-4" x-data="{ type: 'scan' }">
+      <div class="grid gap-4 md:grid-cols-3">
+        <label class="block text-base" for="schedule-name">Name
+          <input id="schedule-name" name="name" placeholder="Nightly scan"
+                 class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        </label>
+        <label class="block text-base" for="schedule-cron" x-data="cronDescribe()">
+          Cron expression
+          <input id="schedule-cron" name="cron" required placeholder="0 3 * * *"
+                 @input.debounce.300ms="describe($event.target.value)"
+                 class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+          <span class="mt-1 block text-base" x-cloak x-show="text" aria-live="polite"
+                :class="valid ? 'text-[#C7F0C7]' : 'text-[#FFB4B4]'" x-text="text"></span>
+        </label>
+        <label class="block text-base" for="schedule-task-type">Task
+          <select id="schedule-task-type" name="task_type" x-model="type"
+                  class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            {% for key, label in task_types.items() %}
+            <option value="{{ key }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
 
-<div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-3">
-  <span class="dt-label">crontab</span>
-  <table class="w-full text-sm">
-    <thead>
-      <tr class="text-left text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]">
-        <th class="text-left py-2 pr-3">name</th>
-        <th class="text-left pr-3">cron</th>
-        <th class="text-left pr-3">task</th>
-        <th class="text-left pr-3">next run</th>
-        <th class="text-left pr-3">last run</th>
-        <th class="text-left pr-3">last skipped</th>
-        <th class="text-left pr-3">status</th>
-        <th class="text-left">actions</th>
-      </tr>
-    </thead>
-    <tbody>
-    {% for t in schedules %}
-      <tr data-sched-row class="border-b border-[#141414] hover:bg-[#0d0d0d] {% if not t.enabled %}opacity-50{% endif %}">
-        <td class="py-2 pr-3 text-[#e6e6e6]">
-          <span class="{% if t.enabled %}text-[#7fbf7f]{% else %}text-[#3a3a3a]{% endif %}">{% if t.enabled %}&#9679;{% else %}&#9675;{% endif %}</span>
-          {{ t.name }}
-        </td>
-        <td class="pr-3 text-xs">
-          <span class="text-[#c7f0c7]">{{ t.cron }}</span>
-          {% set human = describe_cron(t.cron) %}
-          {% if human %}<div class="text-[#8a8a8a]">{{ human }}</div>{% endif %}
-        </td>
-        <td class="pr-3 text-xs text-[#cfcfcf]">
-          {{ task_types.get(t.task_type, t.task_type) }}
-          {% if t.params_json %}
-          <span class="text-[#5a5a5a]">{{ t.params_json }}</span>
-          {% endif %}
-        </td>
-        <td class="pr-3 text-xs text-[#8a8a8a]">{% if t.enabled %}{{ format_local(t.next_run_at) }}{% else %}—{% endif %}</td>
-        <td class="pr-3 text-xs text-[#8a8a8a]">{{ format_local(t.last_run_at) }}</td>
-        <td class="pr-3 text-xs text-[#f2e5b5]">{{ format_local(t.last_skipped_at) }}</td>
-        <td class="pr-3 text-xs">
-          {% if t.last_status == 'ok' or t.last_status == 'ok (manual)' %}
-            <span class="text-[#c7f0c7]">{{ t.last_status }}</span>
-          {% elif t.last_status %}
-            <span class="text-[#ffb4b4]" title="{{ t.last_status }}">{{ t.last_status|truncate(40) }}</span>
-          {% else %}
-            <span class="text-[#5a5a5a]">never run</span>
-          {% endif %}
-        </td>
-        <td class="py-1">
-          <div class="flex gap-1 flex-wrap">
-            <form method="post" action="/schedule/{{ t.id }}/run-now" class="inline">
-              <button class="text-xs px-2 py-0.5 border border-[#335533] text-[#c7f0c7] hover:bg-[#0c0e0c]">run now</button>
-            </form>
-            <form method="post" action="/schedule/{{ t.id }}/toggle" class="inline">
-              <button class="text-xs px-2 py-0.5 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a]">
-                {% if t.enabled %}disable{% else %}enable{% endif %}
-              </button>
-            </form>
-            <form method="post" action="/schedule/{{ t.id }}/delete" class="inline"
-                  onsubmit="return confirm('Delete this schedule?');">
-              <button class="text-xs px-2 py-0.5 border border-[#5a3a3a] text-[#ffb4b4] hover:border-[#ffb4b4]">delete</button>
-            </form>
-          </div>
-        </td>
-      </tr>
-    {% else %}
-      <tr><td class="py-4 text-[#8a8a8a]" colspan="7">No schedules yet.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
+      <div class="grid gap-4 md:grid-cols-2">
+        <label class="block text-base" for="schedule-folder"
+               x-show="['scan','organize','fetch_lyrics','fetch_covers','cleanup'].includes(type)">
+          Library folder
+          <select id="schedule-folder" name="folder_id"
+                  class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+            {% for folder in folders %}
+            <option value="{{ folder.id }}">{{ folder.label or folder.path }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="block text-base" for="schedule-source-path" x-show="type === 'retag'">
+          Source path
+          <input id="schedule-source-path" name="source_path" placeholder="/path/to/folder"
+                 class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
+        </label>
+        <label class="flex min-h-11 items-center gap-3 text-base" x-show="type === 'retag'">
+          <input type="checkbox" name="dry_run" class="h-4 w-4 accent-[#C7F0C7]">Dry run
+        </label>
+        <label class="flex min-h-11 items-center gap-3 text-base" x-show="type === 'cleanup'">
+          <input type="checkbox" name="apply" class="h-4 w-4 accent-[#C7F0C7]">Apply cleanup (merge and quarantine)
+        </label>
+      </div>
+
+      <details class="border-t border-[#465046] pt-3">
+        <summary class="min-h-11 cursor-pointer py-2 text-base">Cron examples and task effects</summary>
+        <div class="space-y-3 pt-2 text-base text-[#A6B0A6]">
+          <p><code>0 3 * * *</code> daily at 03:00 · <code>0 */6 * * *</code> every 6 hours · <code>0 4 * * 0</code> Sundays at 04:00 · <code>*/30 * * * *</code> every 30 minutes. These times are in {{ tz_name }}.</p>
+          <p>Scan refreshes the index; Organize moves files without re-tagging. Lyrics and cover tasks fetch and write metadata. Cleanup reports by default; Apply merges folder twins and quarantines eligible leftovers. Backup writes a configuration archive.</p>
+          <p class="text-[#FFB4B4]">Re-tag and retired batch task types are not available for new schedules.</p>
+        </div>
+      </details>
+      <button type="submit" class="min-h-11 border border-[#657065] bg-[#151915] px-4 text-base hover:bg-[#242a24]">Add schedule</button>
+    </form>
+  </section>
+
+  <section class="dt-panel space-y-3 p-4">
+    <h2 class="dt-label text-base">Current schedules</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full min-w-[52rem] text-base">
+        <thead>
+          <tr class="border-b border-[#465046] text-left text-[#A6B0A6]">
+            <th scope="col" class="py-3 pr-3">Name</th>
+            <th scope="col" class="pr-3">Cadence</th>
+            <th scope="col" class="pr-3">Task and parameters</th>
+            <th scope="col" class="pr-3">Next run</th>
+            <th scope="col" class="pr-3">Last run / skipped</th>
+            <th scope="col" class="pr-3">Status</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for t in schedules %}
+          {% set params = t.params_json or {} %}
+          {% set retired = t.task_type not in task_types %}
+          <tr data-sched-row class="border-b border-[#465046] align-top {% if not t.enabled %}text-[#A6B0A6]{% endif %}">
+            <td class="py-3 pr-3">
+              <span class="block font-semibold text-[#E8EEE8]">{{ t.name }}</span>
+              {% if retired %}<span class="text-base text-[#F2C879]">Retired task type</span>{% endif %}
+              <span class="block text-base text-[#A6B0A6]">{% if t.enabled %}Enabled{% else %}Disabled{% endif %}</span>
+            </td>
+            <td class="py-3 pr-3">
+              <code class="text-[#C7F0C7]">{{ t.cron }}</code>
+              {% set human = describe_cron(t.cron) %}
+              {% if human %}<span class="mt-1 block text-base text-[#A6B0A6]">{{ human }}</span>{% endif %}
+              <span class="block text-base text-[#A6B0A6]">Timezone: {{ tz_name }}</span>
+            </td>
+            <td class="py-3 pr-3">
+              <span class="block">{{ task_types.get(t.task_type, t.task_type) }}</span>
+              {% if params.get('folder_id') is not none %}
+              <span class="block text-base text-[#A6B0A6]">Library: {{ folder_name(params.get('folder_id'), folders) }}</span>
+              {% endif %}
+              {% if params.get('source_path') %}
+              <span class="block break-all text-base text-[#A6B0A6]">Source: {{ params.get('source_path') }}</span>
+              {% endif %}
+              {% if t.task_type == 'cleanup' %}
+              <span class="block text-base text-[#A6B0A6]">Mode: {% if params.get('apply') %}apply merge + quarantine{% else %}report only{% endif %}</span>
+              {% elif t.task_type in ('retag', 'bulk_retag') %}
+              <span class="block text-base text-[#A6B0A6]">Mode: {% if params.get('dry_run') %}dry run{% else %}write changes{% endif %}</span>
+              {% endif %}
+            </td>
+            <td class="py-3 pr-3 text-base">{% if t.enabled and not retired %}{{ format_local(t.next_run_at) }}{% else %}—{% endif %}</td>
+            <td class="py-3 pr-3 text-base">
+              <span class="block">{{ format_local(t.last_run_at) or 'Never' }}</span>
+              {% if t.last_skipped_at %}<span class="mt-1 block text-[#F2C879]">Skipped: {{ format_local(t.last_skipped_at) }}</span>{% endif %}
+            </td>
+            <td class="py-3 pr-3 text-base">
+              {% if retired %}
+              <span class="text-[#F2C879]">{{ t.last_status or 'Disabled; remove this retired schedule' }}</span>
+              {% elif t.last_status == 'ok' or t.last_status == 'ok (manual)' %}
+              <span class="text-[#C7F0C7]">{{ t.last_status }}</span>
+              {% elif t.last_status %}
+              <span class="text-[#FFB4B4]" title="{{ t.last_status }}">{{ t.last_status|truncate(80) }}</span>
+              {% else %}
+              <span class="text-[#A6B0A6]">Never run</span>
+              {% endif %}
+            </td>
+            <td class="py-3">
+              <div class="flex min-w-36 flex-col items-start gap-2">
+                {% if not retired %}
+                <form method="post" action="/schedule/{{ t.id }}/run-now">
+                  <button type="submit" class="min-h-11 border border-[#657065] px-3 text-base hover:bg-[#242a24]">Run now</button>
+                </form>
+                <form method="post" action="/schedule/{{ t.id }}/toggle">
+                  <button type="submit" class="min-h-11 border border-[#657065] px-3 text-base hover:bg-[#242a24]">{% if t.enabled %}Disable{% else %}Enable{% endif %}</button>
+                </form>
+                {% elif t.enabled %}
+                <form method="post" action="/schedule/{{ t.id }}/toggle">
+                  <button type="submit" class="min-h-11 border border-[#657065] px-3 text-base hover:bg-[#242a24]">Disable retired task</button>
+                </form>
+                {% endif %}
+                <form method="post" action="/schedule/{{ t.id }}/delete" onsubmit="return confirm('Delete this schedule?');">
+                  <button type="submit" class="min-h-11 border border-[#FFB4B4] px-3 text-base text-[#FFB4B4] hover:bg-[#242a24]">Delete</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+        {% else %}
+          <tr><td class="py-4 text-base text-[#A6B0A6]" colspan="7">No schedules yet.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -141,44 +181,17 @@ Queue page like any other task. Times are interpreted in the display timezone ({
         expr = expr.trim();
         if (!expr) { this.text = ''; return; }
         try {
-          const r = await fetch('/api/cron-describe?expr=' + encodeURIComponent(expr));
-          if (r.ok) {
-            const d = await r.json();
-            this.valid = !!d.valid;
-            this.text = d.valid ? d.description : 'Invalid cron expression';
-          }
-        } catch (e) { /* leave previous text */ }
+          const response = await fetch('/api/cron-describe?expr=' + encodeURIComponent(expr));
+          if (!response.ok) throw new Error('Description unavailable');
+          const data = await response.json();
+          this.valid = !!data.valid;
+          this.text = data.valid ? data.description : 'Invalid cron expression';
+        } catch (_) {
+          this.valid = false;
+          this.text = 'Could not check this cron expression';
+        }
       }
     }
   }
-
-  // ── Keybindings: n focuses the new-task form; space/enter act on the
-  // hovered schedule row (same hover-focus pattern as the library table). ──
-  let dtFocusedRow = null;
-  document.addEventListener('mouseover', (e) => {
-    const tr = e.target.closest('tr[data-sched-row]');
-    if (tr) dtFocusedRow = tr;
-  });
-  dtKeys.register('n', () => {
-    const name = document.querySelector('input[name="name"]');
-    if (name) { name.scrollIntoView({ block: 'center' }); name.focus(); }
-  });
-  dtKeys.register(' ', () => {
-    if (!dtFocusedRow) return;
-    const btn = dtFocusedRow.querySelector('form[action$="/toggle"] button');
-    if (btn) btn.click();
-  });
-  dtKeys.register('Enter', () => {
-    if (!dtFocusedRow) return;
-    const btn = dtFocusedRow.querySelector('form[action$="/run-now"] button');
-    if (btn) btn.click();
-  });
 </script>
-{% endblock %}
-
-{% block statusbar %}
-  <span class="dt-key"><b>n</b> new task</span>
-  <span class="dt-key"><b>space</b> toggle</span>
-  <span class="dt-key"><b>enter</b> run now</span>
-  <span class="dt-status-note">{{ schedules|length }} task{% if schedules|length != 1 %}s{% endif %} &middot; TZ {{ tz_name }}</span>
 {% endblock %}

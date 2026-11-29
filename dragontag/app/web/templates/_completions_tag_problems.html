@@ -13,7 +13,7 @@
       <td class="py-1.5 pr-3 text-[#e6e6e6] text-xs truncate max-w-[20rem]" title="{{ t.path }}">{{ t.path.rsplit("/", 1)[-1] }}</td>
       <td class="py-1.5 pr-3 text-[#f2e5b5] text-xs">{{ msg }}</td>
       <td class="py-1.5 text-right">
-        <a href="/library?q={{ (t.title or t.artist or '') | urlencode }}" class="text-xs text-[#cfcfcf] hover:underline">library</a>
+        <a href="/library?folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or t.artist or '') | urlencode }}" class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline">Open track search</a>
       </td>
     </tr>
   {% else %}

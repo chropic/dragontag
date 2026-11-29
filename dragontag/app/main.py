@@ -22,11 +22,13 @@ import logging
 import os
 import time
 import hashlib
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -130,16 +132,19 @@ def _toast_response(
     return resp
 
 
-def _toast(message: str, level: str = "success") -> Response:
+def _toast(message: str, level: str = "success", job_id: int | None = None) -> Response:
     """Return an empty 204 carrying only a showToast trigger.
 
     For htmx form posts with ``hx-swap="none"``: shows an on-page toast without
     navigating, so user/validation errors surface as an alert instead of a raw
     JSON error page.
     """
+    payload: dict[str, Any] = {"message": message, "level": level}
+    if job_id is not None:
+        payload["job_id"] = job_id
     return Response(
         status_code=204,
-        headers={"HX-Trigger": json.dumps({"showToast": {"message": message, "level": level}})},
+        headers={"HX-Trigger": json.dumps({"showToast": payload})},
     )
 
 
@@ -147,6 +152,16 @@ def _is_htmx(request: Request) -> bool:
     """True when the request came from htmx (so we answer with an in-place swap
     + toast instead of a full-page 303 redirect)."""
     return request.headers.get("HX-Request") == "true"
+
+
+def _action_response(
+    request: Request, back: str, message: str, level: str = "success",
+    job_id: int | None = None,
+) -> Response:
+    """Use one result pattern for enhanced and plain POST forms."""
+    if _is_htmx(request):
+        return _toast(message, level, job_id)
+    return _toast_response(back, message, level, job_id)
 
 
 def _verified_duplicate(source: Path, destination: Path) -> tuple[bool, str]:
@@ -578,6 +593,13 @@ def dashboard(request: Request, _: None = Depends(require_auth), page: int = 1):
         total_tracks = s.exec(select(func.count(Track.id))).one()
         total_albums = s.exec(select(func.count(func.distinct(Track.album)))).one()
         total_artists = s.exec(select(func.count(func.distinct(Track.artist)))).one()
+        folders_count = s.exec(select(func.count(LibraryFolder.id))).one()
+        review_count = s.exec(select(func.count(Job.id)).where(Job.status == JobStatus.needs_review)).one()
+        failed_count = s.exec(select(func.count(Job.id)).where(Job.status == JobStatus.error)).one()
+        current_task = s.exec(
+            select(Job).where(Job.status.in_([JobStatus.identifying, JobStatus.tagging, JobStatus.moving, JobStatus.running]))
+            .order_by(Job.updated_at.desc()).limit(1)
+        ).first()
     stats = dashboard_stats()
     return templates.TemplateResponse(request, "dashboard.html", {
         "request": request,
@@ -586,9 +608,13 @@ def dashboard(request: Request, _: None = Depends(require_auth), page: int = 1):
         "total_tracks": total_tracks,
         "total_albums": total_albums,
         "total_artists": total_artists,
+        "folders_count": folders_count,
+        "review_count": review_count,
+        "failed_count": failed_count,
+        "current_task": current_task,
         "stats": stats,
         "dry_run_default": settings().dry_run,
-        "active_page": "dashboard",
+        "active_page": "overview",
     })
 
 
@@ -608,16 +634,28 @@ def jobs_table(request: Request, _: None = Depends(require_auth), page: int = 1)
     })
 
 
+@app.get("/import", response_class=HTMLResponse)
+def import_page(request: Request, _: None = Depends(require_auth)):
+    return templates.TemplateResponse(request, "import.html", {
+        "request": request,
+        "dry_run_default": settings().dry_run,
+        "active_page": "import",
+    })
+
+
 @app.post("/upload")
 async def upload(request: Request, _: None = Depends(require_auth), files: list[UploadFile] = []):
     job_ids, errors = await uploads.save_uploads(files)
     n = len(job_ids)
     if not n and not errors:
-        return _toast("No files selected.", "error")
+        return _action_response(request, "/import", "No files selected.", "error")
     msg = f"Queued {n} file(s)." if n else ""
     if errors:
         msg = (msg + " " if msg else "") + f"Rejected {len(errors)}: {errors[0]}" + (" …" if len(errors) > 1 else "")
-    return _toast(msg, "error" if errors and not n else "success")
+    return _action_response(
+        request, "/import", msg, "error" if errors and not n else "success",
+        job_ids[0] if job_ids else None,
+    )
 
 
 _QUEUE_PREFS_COOKIE = "queue_prefs"
@@ -629,11 +667,13 @@ def queue_page(
     _: None = Depends(require_auth),
     page: int = 1,
     page_size: int = 50,
+    view: str = "activity",
+    job_id: int | None = None,
+    reason: str = "all",
+    filter: str = "all",
 ):
-    """Unified queue page: review items on top, the full job list below."""
+    """Activity by default, with the review workbench at ``?view=review``."""
     page = max(1, page)
-    # Remember the jobs-list page size across visits; only fall back to the
-    # cookie when the URL didn't pin it explicitly.
     if "page_size" not in request.query_params:
         try:
             page_size = int(_prefs_cookie(request, _QUEUE_PREFS_COOKIE).get("page_size", page_size))
@@ -641,69 +681,120 @@ def queue_page(
             pass
     if page_size not in _LIBRARY_PAGE_SIZES:
         page_size = 50
-    with session() as s:
-        items = s.exec(
-            select(Job)
-            .where(Job.status == JobStatus.needs_review)
-            .order_by(Job.updated_at.desc())
-        ).all()
-        # Normalize even older persisted rows at the render boundary.  Each
-        # display field falls back independently, so one malformed neighbor
-        # never blanks the other two.
-        for item in items:
-            payload = dict(item.candidates_json or {})
-            payload["items"] = [
-                mbq.normalize_candidate_payload(candidate)
-                for candidate in payload.get("items", [])
-            ]
-            item.candidates_json = payload
-        item_ids = [item.id for item in items]
-        review_drafts = {
-            row.job_id: row.fields_json
-            for row in (
-                s.exec(select(ReviewDraft).where(ReviewDraft.job_id.in_(item_ids))).all()
-                if item_ids else []
-            )
-        }
-        contribution_rows = (
-            s.exec(
-                select(MusicBrainzContribution)
-                .where(MusicBrainzContribution.job_id.in_(item_ids))
-                .order_by(MusicBrainzContribution.id.desc())
+    if view == "review":
+        valid_reasons = {r.value for r in ReviewReason}
+        reason = reason if reason in valid_reasons else "all"
+        where = [Job.status == JobStatus.needs_review]
+        if reason != "all":
+            where.append(Job.review_reason == ReviewReason(reason))
+        with session() as s:
+            total = s.exec(select(func.count(Job.id)).where(*where)).one() or 0
+            page_rows = s.exec(
+                select(Job.id, Job.original_name, Job.source_path, Job.review_reason,
+                       Job.updated_at, Job.score, Job.dry_run_override)
+                .where(*where).order_by(Job.updated_at.desc(), Job.id.desc())
+                .offset((page - 1) * page_size).limit(page_size)
             ).all()
-            if item_ids else []
-        )
-        latest_contributions: dict[int, MusicBrainzContribution] = {}
-        for contribution in contribution_rows:
-            latest_contributions.setdefault(contribution.job_id, contribution)
-        total = s.exec(select(func.count(Job.id))).one()
-        jobs = s.exec(
-            select(Job).order_by(Job.updated_at.desc())
-            .offset((page - 1) * page_size).limit(page_size)
-        ).all()
-        pending = s.exec(select(func.count(Job.id)).where(
-            Job.status.in_(list(_ACTIVE_JOB_STATUSES))
-        )).one()
-        done_today = s.exec(select(func.count(Job.id)).where(Job.status == JobStatus.done)).one()
-        errors = s.exec(select(func.count(Job.id)).where(Job.status == JobStatus.error)).one()
-    total_pages = max(1, (total + page_size - 1) // page_size)
-    response = templates.TemplateResponse(request, "queue.html", {
-        "request": request,
-        "items": items,
-        "jobs": jobs,
-        "page": page,
-        "page_size": page_size,
-        "page_sizes": _LIBRARY_PAGE_SIZES,
-        "total_pages": total_pages,
-        "pending": pending,
-        "done_today": done_today,
-        "errors": errors,
-        "active_page": "queue",
-        "separators": settings().separators,
-        "release_type_options": ["Album", "Single", "EP", "Compilation", "Soundtrack", "Other"],
-        "review_drafts": review_drafts,
-        "latest_contributions": latest_contributions,
-    })
+            items = [
+                SimpleNamespace(
+                    id=row[0], original_name=row[1], source_path=row[2],
+                    review_reason=row[3], updated_at=row[4], score=row[5],
+                    dry_run_override=row[6],
+                ) for row in page_rows
+            ]
+            page_ids = [item.id for item in items]
+            selected_job = s.get(Job, job_id) if job_id else None
+            if (
+                selected_job
+                and (
+                    selected_job.status != JobStatus.needs_review
+                    or (reason != "all" and selected_job.review_reason != ReviewReason(reason))
+                )
+            ):
+                selected_job = None
+            if selected_job:
+                payload = dict(selected_job.candidates_json or {})
+                payload["items"] = [
+                    mbq.normalize_candidate_payload(c) for c in payload.get("items", [])
+                ]
+                selected_job.candidates_json = payload
+            detail_ids = set(page_ids)
+            if selected_job:
+                detail_ids.add(selected_job.id)
+            review_drafts = {
+                row.job_id: row.fields_json
+                for row in (
+                    s.exec(select(ReviewDraft).where(ReviewDraft.job_id.in_(detail_ids))).all()
+                    if detail_ids else []
+                )
+            }
+            latest_contributions: dict[int, MusicBrainzContribution] = {}
+            if detail_ids:
+                contribution_rows = s.exec(
+                    select(MusicBrainzContribution)
+                    .where(MusicBrainzContribution.job_id.in_(detail_ids))
+                    .order_by(MusicBrainzContribution.id.desc())
+                ).all()
+                for contribution in contribution_rows:
+                    latest_contributions.setdefault(contribution.job_id, contribution)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            current_ids = [item.id for item in items]
+            current_index = current_ids.index(selected_job.id) if selected_job and selected_job.id in current_ids else -1
+            reason_counts = {
+                value: s.exec(select(func.count(Job.id)).where(
+                    Job.status == JobStatus.needs_review, Job.review_reason == ReviewReason(value)
+                )).one() or 0
+                for value in valid_reasons
+            }
+        response = templates.TemplateResponse(request, "queue.html", {
+            "request": request, "items": items, "selected_job": selected_job,
+            "open_job_id": selected_job.id if selected_job else None,
+            "review_drafts": review_drafts, "latest_contributions": latest_contributions,
+            "page": page, "page_size": page_size, "page_sizes": _LIBRARY_PAGE_SIZES,
+            "total": total, "total_pages": total_pages, "reason_filter": reason,
+            "reason_counts": reason_counts,
+            "previous_job_id": current_ids[current_index - 1] if current_index > 0 else None,
+            "next_job_id": current_ids[current_index + 1] if 0 <= current_index < len(current_ids) - 1 else None,
+            "separators": settings().separators,
+            "release_type_options": ["Album", "Single", "EP", "Compilation", "Soundtrack", "Other"],
+            "active_page": "review",
+        })
+    else:
+        status_filter = filter if filter in {"all", "active", "review", "failed", "finished"} else "all"
+        filter_conditions = {
+            "active": Job.status.in_(list(_ACTIVE_JOB_STATUSES)),
+            "review": Job.status == JobStatus.needs_review,
+            "failed": Job.status == JobStatus.error,
+            "finished": Job.status.in_([JobStatus.done, JobStatus.skipped]),
+        }
+        with session() as s:
+            filter_counts = {
+                "all": s.exec(select(func.count(Job.id))).one() or 0,
+                "active": s.exec(select(func.count(Job.id)).where(filter_conditions["active"])).one() or 0,
+                "review": s.exec(select(func.count(Job.id)).where(filter_conditions["review"])).one() or 0,
+                "failed": s.exec(select(func.count(Job.id)).where(filter_conditions["failed"])).one() or 0,
+                "finished": s.exec(select(func.count(Job.id)).where(filter_conditions["finished"])).one() or 0,
+            }
+            condition = filter_conditions.get(status_filter)
+            stmt = select(Job)
+            if condition is not None:
+                stmt = stmt.where(condition)
+            total = filter_counts[status_filter]
+            jobs = s.exec(stmt.order_by(Job.updated_at.desc(), Job.id.desc())
+                          .offset((page - 1) * page_size).limit(page_size)).all()
+            pending = filter_counts["active"]
+            review_count = filter_counts["review"]
+            errors = filter_counts["failed"]
+            done_count = s.exec(select(func.count(Job.id)).where(Job.status == JobStatus.done)).one() or 0
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        response = templates.TemplateResponse(request, "activity.html", {
+            "request": request, "jobs": jobs, "page": page, "page_size": page_size,
+            "page_sizes": _LIBRARY_PAGE_SIZES, "total": total, "total_pages": total_pages,
+            "filter_counts": filter_counts, "status_filter": status_filter,
+            "pending_count": pending, "review_count": review_count,
+            "error_count": errors, "done_count": done_count,
+            "active_page": "activity",
+        })
     response.set_cookie(
         _QUEUE_PREFS_COOKIE,
         json.dumps({"page_size": page_size}),
@@ -715,14 +806,24 @@ def queue_page(
 
 
 @app.get("/jobs", response_class=HTMLResponse)
-def jobs_page(request: Request, page: int = 1):
-    """Legacy URL — the Jobs page merged into /queue."""
-    suffix = f"?page={page}" if page > 1 else ""
-    return RedirectResponse(f"/queue{suffix}", status_code=308)
+def jobs_page(
+    request: Request, page: int = 1,
+    page_size: int | None = None, filter: str = "all",
+):
+    """Compatibility alias for Activity, retaining supported page controls."""
+    values = {"page": max(1, page)}
+    if filter != "all":
+        values["filter"] = filter
+    if page_size is not None:
+        values["page_size"] = page_size
+    return RedirectResponse("/queue?" + urlencode(values), status_code=308)
 
 
 @app.post("/jobs/clear-completed")
-def jobs_clear_completed(request: Request, _: None = Depends(require_auth)):
+def jobs_clear_completed(
+    request: Request, _: None = Depends(require_auth),
+    return_to: str = Form("/queue"),
+):
     with session() as s:
         rows = s.exec(select(Job).where(Job.status == JobStatus.done)).all()
         for r in rows:
@@ -730,11 +831,14 @@ def jobs_clear_completed(request: Request, _: None = Depends(require_auth)):
             cleanup_review_state(s, r.id)
             s.delete(r)
         s.commit()
-    return _toast_response("/queue", f"Cleared {len(rows)} completed job(s).")
+    return _toast_response(_safe_queue_return(return_to), f"Cleared {len(rows)} completed job(s).")
 
 
 @app.post("/jobs/clear-errors")
-def jobs_clear_errors(request: Request, _: None = Depends(require_auth)):
+def jobs_clear_errors(
+    request: Request, _: None = Depends(require_auth),
+    return_to: str = Form("/queue"),
+):
     with session() as s:
         rows = s.exec(select(Job).where(Job.status == JobStatus.error)).all()
         for r in rows:
@@ -742,11 +846,14 @@ def jobs_clear_errors(request: Request, _: None = Depends(require_auth)):
             cleanup_review_state(s, r.id)
             s.delete(r)
         s.commit()
-    return _toast_response("/queue", f"Cleared {len(rows)} error job(s).")
+    return _toast_response(_safe_queue_return(return_to), f"Cleared {len(rows)} error job(s).")
 
 
 @app.post("/jobs/clear-all")
-def jobs_clear_all(request: Request, _: None = Depends(require_auth)):
+def jobs_clear_all(
+    request: Request, _: None = Depends(require_auth),
+    return_to: str = Form("/queue"),
+):
     """Delete every Job row that is not currently in-flight."""
     active = set(_ACTIVE_JOB_STATUSES)
     with session() as s:
@@ -756,7 +863,7 @@ def jobs_clear_all(request: Request, _: None = Depends(require_auth)):
             cleanup_review_state(s, r.id)
             s.delete(r)
         s.commit()
-    return _toast_response("/queue", f"Cleared {len(rows)} job(s).")
+    return _toast_response(_safe_queue_return(return_to), f"Cleared {len(rows)} job(s).")
 
 
 @app.post("/jobs/clear-selected")
@@ -764,6 +871,7 @@ def jobs_clear_selected(
     request: Request,
     _: None = Depends(require_auth),
     job_ids: list[int] = Form(default=[]),
+    return_to: str = Form("/queue"),
 ):
     """Delete specific Job rows chosen via the per-row checkboxes.
 
@@ -781,11 +889,14 @@ def jobs_clear_selected(
                 s.delete(r)
                 deleted += 1
         s.commit()
-    return _toast_response("/queue", f"Cleared {deleted} job(s).")
+    return _toast_response(_safe_queue_return(return_to), f"Cleared {deleted} job(s).")
 
 
 @app.post("/jobs/clear-needs-review")
-def jobs_clear_needs_review(request: Request, _: None = Depends(require_auth)):
+def jobs_clear_needs_review(
+    request: Request, _: None = Depends(require_auth),
+    return_to: str = Form("/queue?view=review"),
+):
     with session() as s:
         rows = s.exec(select(Job).where(Job.status == JobStatus.needs_review)).all()
         for r in rows:
@@ -793,22 +904,28 @@ def jobs_clear_needs_review(request: Request, _: None = Depends(require_auth)):
             cleanup_review_state(s, r.id)
             s.delete(r)
         s.commit()
-    return _toast_response("/queue", f"Cleared {len(rows)} needs-review job(s).")
+    return _toast_response(_safe_queue_return(return_to, "/queue?view=review"), f"Cleared {len(rows)} needs-review job(s).")
 
 
 @app.post("/jobs/cancel-queued")
-def jobs_cancel_queued(request: Request, _: None = Depends(require_auth)):
+def jobs_cancel_queued(
+    request: Request, _: None = Depends(require_auth),
+    return_to: str = Form("/queue"),
+):
     with session() as s:
         rows = s.exec(select(Job).where(Job.status == JobStatus.queued)).all()
         for r in rows:
             r.status = JobStatus.skipped
             s.add(r)
         s.commit()
-    return _toast_response("/queue", f"Cancelled {len(rows)} queued job(s).")
+    return _toast_response(_safe_queue_return(return_to), f"Cancelled {len(rows)} queued job(s).")
 
 
 @app.post("/jobs/{job_id}/cancel")
-def job_cancel(job_id: int, request: Request, _: None = Depends(require_auth)):
+def job_cancel(
+    job_id: int, request: Request, _: None = Depends(require_auth),
+    return_to: str = Form("/queue"),
+):
     with session() as s:
         job = s.get(Job, job_id)
         if not job:
@@ -818,13 +935,13 @@ def job_cancel(job_id: int, request: Request, _: None = Depends(require_auth)):
             # the task thread marks the Job skipped at its next check.
             if not tasks.request_cancel(job_id):
                 raise HTTPException(400, "task is no longer running")
-            return _toast_response("/queue", "Stop requested — the task will halt shortly.")
+            return _toast_response(_safe_queue_return(return_to), "Stop requested — the task will halt shortly.")
         if job.status != JobStatus.queued:
             raise HTTPException(400, "only queued jobs and running tasks can be cancelled")
         job.status = JobStatus.skipped
         s.add(job)
         s.commit()
-    return RedirectResponse("/queue", status_code=303)
+    return _toast_response(_safe_queue_return(return_to), "Queued job cancelled.")
 
 
 @app.get("/jobs/{job_id}", response_class=HTMLResponse)
@@ -833,7 +950,7 @@ def job_detail(job_id: int, request: Request, _: None = Depends(require_auth)):
         job = s.get(Job, job_id)
         if not job:
             raise HTTPException(404)
-    return templates.TemplateResponse(request, "job_detail.html", {"request": request, "job": job, "active_page": "queue"})
+    return templates.TemplateResponse(request, "job_detail.html", {"request": request, "job": job, "active_page": "activity"})
 
 
 @app.post("/jobs/{job_id}/requeue")
@@ -878,8 +995,16 @@ def job_log(job_id: int, request: Request, _: None = Depends(require_auth)):
 
 @app.get("/review", response_class=HTMLResponse)
 def review(request: Request):
-    """Legacy URL — the Review page merged into /queue."""
-    return RedirectResponse("/queue", status_code=308)
+    """Legacy URL for the Review workbench."""
+    query = urlencode({
+        key: value for key, value in request.query_params.items()
+        if key in {"page", "page_size", "job_id", "reason"}
+    })
+    target = _safe_queue_return(
+        "/queue?view=review" + ("&" + query if query else ""),
+        "/queue?view=review",
+    )
+    return RedirectResponse(target, status_code=308)
 
 
 def _apply_review_match(
@@ -1167,7 +1292,7 @@ def musicbrainz_contribution_history(
     return templates.TemplateResponse(request, "musicbrainz_contribution_history.html", {
         "request": request,
         "contributions": rows,
-        "active_page": "queue",
+        "active_page": "review",
     })
 
 
@@ -1185,7 +1310,7 @@ def musicbrainz_contribution_audit(
     return templates.TemplateResponse(request, "musicbrainz_contribution_audit.html", {
         "request": request,
         "contribution": contribution,
-        "active_page": "queue",
+        "active_page": "review",
     })
 
 
@@ -1233,7 +1358,8 @@ def musicbrainz_contribution_page(
         "decision_keys": mbc.plausible_decision_keys(
             contribution.duplicate_results_json if contribution else {}
         ),
-        "active_page": "queue",
+        **_review_context(request),
+        "active_page": "review",
     })
 
 
@@ -1252,7 +1378,8 @@ def musicbrainz_contribution_preflight(
         snapshot = mbc.validate_draft(mode, raw)
     except (json.JSONDecodeError, mbc.ContributionValidationError) as exc:
         return _toast_response(
-            f"/review/{job_id}/contribute?mode={mode}", f"Draft error: {exc}", "error"
+            _contribution_page_url(request, job_id, mode, contribution_id),
+            f"Draft error: {exc}", "error"
         )
     with session() as s:
         job = s.get(Job, job_id)
@@ -1265,7 +1392,7 @@ def musicbrainz_contribution_preflight(
         )
         if contribution and contribution.status not in {"draft", "preflight", "preflight_error", "preflight_cancelled"}:
             return _toast_response(
-                f"/review/{job_id}/contribute?mode={mode}&contribution_id={contribution.id}",
+                _contribution_page_url(request, job_id, mode, contribution.id),
                 "That handoff snapshot is immutable; start a new draft to change it.",
                 "error",
             )
@@ -1322,7 +1449,7 @@ def musicbrainz_contribution_preflight(
         s.add(row)
         s.commit()
     return _toast_response(
-        f"/review/{job_id}/contribute?mode={mode}&contribution_id={contribution_id}",
+        _contribution_page_url(request, job_id, mode, contribution_id),
         "Duplicate preflight started; refresh this page when the tracked task finishes.",
         job_id=task_id,
     )
@@ -1351,7 +1478,7 @@ def musicbrainz_contribution_handoff(
             )
         except (json.JSONDecodeError, mbc.ContributionValidationError) as exc:
             return _toast_response(
-                f"/review/{job_id}/contribute?mode={contribution.mode}&contribution_id={contribution.id}",
+                _contribution_page_url(request, job_id, contribution.mode, contribution.id),
                 f"Duplicate decisions required: {exc}",
                 "error",
             )
@@ -1359,6 +1486,12 @@ def musicbrainz_contribution_handoff(
             str(request.base_url).rstrip("/")
             + f"/musicbrainz/return?job_id={job_id}&contribution_id={contribution_id}"
         )
+        review_context = _review_context(request)
+        callback += "&" + urlencode({
+            "page": review_context["return_page"],
+            "page_size": review_context["return_page_size"],
+            **({"reason": review_context["return_reason"]} if review_context["return_reason"] else {}),
+        })
         if contribution.mode == "release":
             reused_entity = mbc.reused_id(
                 decisions, "releases", contribution.draft_snapshot_json["release"]["title"]
@@ -1381,7 +1514,7 @@ def musicbrainz_contribution_handoff(
             s.add(contribution)
             s.commit()
             return _toast_response(
-                f"/review/{job_id}/contribute?mode={mode}&contribution_id={contribution_id}",
+                _contribution_page_url(request, job_id, mode, contribution_id),
                 "Existing MusicBrainz entity selected. Refresh it before local apply.",
             )
         if contribution.mode == "release":
@@ -1408,15 +1541,23 @@ def musicbrainz_contribution_handoff(
         for name, values in seed_payload.items()
         for value in (values if isinstance(values, list) else [values])
     ]
-    return templates.TemplateResponse(request, "musicbrainz_handoff.html", {
+    response = templates.TemplateResponse(request, "musicbrainz_handoff.html", {
         "request": request,
         "job": job,
         "contribution": contribution,
         "mode": mode,
         "editor_url": mbc.editor_url(mode),
         "seed_fields": seed_fields,
-        "active_page": "queue",
+        **_review_context(request),
+        "active_page": "review",
     })
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; font-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+        "connect-src 'self'; base-uri 'self'; "
+        "form-action 'self' https://musicbrainz.org; frame-ancestors 'none'"
+    )
+    return response
 
 
 @app.get("/musicbrainz/return", response_class=HTMLResponse)
@@ -1438,7 +1579,8 @@ def musicbrainz_return(
         "job": job,
         "contribution": contribution,
         "release_mbid": release_mbid,
-        "active_page": "queue",
+        **_review_context(request),
+        "active_page": "review",
     })
 
 
@@ -1454,28 +1596,31 @@ def musicbrainz_contribution_result(
     recording_url: str = Form(default=""),
 ):
     from .contribute import musicbrainz as mbc
+    return_mode = request.query_params.get("mode", "release")
+    if return_mode not in {"release", "standalone"}:
+        return_mode = "release"
     release_mbid = release_mbid.strip()
     recording_mbid = recording_mbid.strip()
     if release_mbid and not mbc.valid_mbid(release_mbid):
         return _toast_response(
-            f"/review/{job_id}/contribute?contribution_id={contribution_id}",
+            _contribution_page_url(request, job_id, return_mode, contribution_id),
             "Release MBID is invalid.", "error"
         )
     if recording_mbid and not mbc.valid_mbid(recording_mbid):
         return _toast_response(
-            f"/review/{job_id}/contribute?contribution_id={contribution_id}",
+            _contribution_page_url(request, job_id, return_mode, contribution_id),
             "Recording MBID is invalid.", "error"
         )
     with session() as s:
         contribution = _get_contribution(s, contribution_id, job_id)
         if contribution.mode == "release" and not release_mbid:
             return _toast_response(
-                f"/review/{job_id}/contribute?mode=release&contribution_id={contribution_id}",
+                _contribution_page_url(request, job_id, "release", contribution_id),
                 "A release MBID is required.", "error"
             )
         if contribution.mode == "standalone" and not recording_mbid:
             return _toast_response(
-                f"/review/{job_id}/contribute?mode=standalone&contribution_id={contribution_id}",
+                _contribution_page_url(request, job_id, "standalone", contribution_id),
                 "A recording MBID is required.", "error"
             )
         contribution.returned_mbids_json = {
@@ -1493,7 +1638,7 @@ def musicbrainz_contribution_result(
         s.add(contribution)
         s.commit()
     return _toast_response(
-        f"/review/{job_id}/contribute?mode={mode}&contribution_id={contribution_id}",
+        _contribution_page_url(request, job_id, mode, contribution_id),
         "Recorded as submitted/pending. Refresh MusicBrainz metadata before local apply.",
     )
 
@@ -1563,7 +1708,7 @@ def musicbrainz_contribution_refresh(
         s.add(row)
         s.commit()
     return _toast_response(
-        f"/review/{job_id}/contribute?mode={mode}&contribution_id={contribution_id}",
+        _contribution_page_url(request, job_id, mode, contribution_id),
         "MusicBrainz refresh started; no file will change until you review and confirm.",
         job_id=task_id,
     )
@@ -1588,6 +1733,7 @@ def musicbrainz_contribution_apply(
         contribution.updated_at = now_utc()
         s.add(contribution)
         s.commit()
+        contribution_mode = contribution.mode
 
     def step(ctx):
         from .tagging.schema import TrackTags
@@ -1646,7 +1792,8 @@ def musicbrainz_contribution_apply(
         s.add(row)
         s.commit()
     return _toast_response(
-        "/queue", "Applying reviewed MusicBrainz metadata in the background.", job_id=task_id
+        _contribution_page_url(request, job_id, contribution_mode, contribution_id),
+        "Applying reviewed MusicBrainz metadata in the background.", job_id=task_id
     )
 
 
@@ -1878,7 +2025,7 @@ def review_skip(job_id: int, request: Request, _: None = Depends(require_auth)):
         s.add(job)
         s.commit()
     msg = "Removed from review."
-    return _hx_remove(msg) if _is_htmx(request) else _toast_response("/queue", msg)
+    return _hx_remove(msg) if _is_htmx(request) else _toast_response("/queue?view=review", msg)
 
 
 @app.post("/review/{job_id}/delete")
@@ -1974,7 +2121,7 @@ async def review_manual_apply(
     album_artists = _list("album_artist")
     if not title or not artists:
         msg = "Manual tag needs at least a title and an artist."
-        return _toast(msg, "error") if _is_htmx(request) else _toast_response("/queue", msg, "error")
+        return _action_response(request, f"/queue?view=review&job_id={job_id}", msg, "error")
 
     advisory_raw = str(form.get("advisory", "")).strip()
     advisory: int | None
@@ -2009,13 +2156,13 @@ async def review_manual_apply(
         job = s.get(Job, job_id)
         if job and _preflight_duplicate(s, job, _manual_tags(fields)):
             msg = "Duplicate found in the destination library. Review it, then Apply again to override."
-            return _toast(msg, "error") if _is_htmx(request) else _toast_response("/queue", msg, "error")
+            return _action_response(request, f"/queue?view=review&job_id={job_id}", msg, "error")
     tasks.run_chain(
         "review_manual", f"Manual tag (job {job_id})",
         [(f"Manual job {job_id}", _apply_manual_match(job_id, fields))],
     )
     msg = "Applying manual tags in the background…"
-    return _hx_remove(msg) if _is_htmx(request) else _toast_response("/queue", msg)
+    return _hx_remove(msg) if _is_htmx(request) else _toast_response("/queue?view=review", msg)
 
 
 def _manual_fields_from_form(
@@ -2496,6 +2643,113 @@ def _library_prefs_from_cookie(request: Request) -> dict:
     return _prefs_cookie(request, _LIB_PREFS_COOKIE)
 
 
+def _library_return_url(
+    folder_id: int | str | None, q: str = "", page: int = 1,
+    page_size: int = 50, sort: str = "album", direction: str = "asc",
+    track_id: int | None = None,
+) -> str:
+    """Build a local return URL from the supported, validated library context."""
+    values: dict[str, str | int] = {}
+    if folder_id is not None and str(folder_id).isdigit():
+        values["folder_id"] = int(folder_id)
+    if q:
+        values["q"] = q
+    values["page"] = max(1, page)
+    values["page_size"] = page_size if page_size in _LIBRARY_PAGE_SIZES else 50
+    values["sort"] = sort if sort in _LIBRARY_SORT_COLS else "album"
+    values["dir"] = direction if direction in ("asc", "desc") else "asc"
+    if track_id is not None:
+        values["track_id"] = track_id
+    return "/library?" + urlencode(values)
+
+
+def _safe_ui_return_url(value: str, fallback: str) -> str:
+    """Rebuild a return URL from the small set of supported local UI routes."""
+    parsed = urlsplit(value)
+    if parsed.scheme or parsed.netloc or parsed.path not in {"/library", "/library/tools", "/completions", "/import"}:
+        return fallback
+    params = parse_qs(parsed.query)
+    if parsed.path == "/import":
+        return "/import"
+    if parsed.path == "/library/tools":
+        folder = params.get("folder_id", [""])[0]
+        return "/library/tools?" + urlencode({"folder_id": int(folder)}) if folder.isdigit() else fallback
+    if parsed.path == "/library":
+        def value_int(name: str, default: int) -> int:
+            raw = params.get(name, [str(default)])[0]
+            return int(raw) if raw.isdigit() else default
+        return _library_return_url(
+            params.get("folder_id", [None])[0], params.get("q", [""])[0],
+            value_int("page", 1), value_int("page_size", 50),
+            params.get("sort", ["album"])[0], params.get("dir", ["asc"])[0],
+            value_int("track_id", 0) or None,
+        )
+    section = params.get("section", ["missing-tracks"])[0]
+    if section not in _COMPLETIONS_SECTIONS:
+        section = "missing-tracks"
+    page = params.get("page", ["1"])[0]
+    page_size = params.get("page_size", ["50"])[0]
+    return "/completions?" + urlencode({
+        "section": section, "page": max(1, int(page)) if page.isdigit() else 1,
+        "page_size": int(page_size) if page_size.isdigit() and int(page_size) in _LIBRARY_PAGE_SIZES else 50,
+    })
+
+
+def _library_tools_url(folder_id: int) -> str:
+    return "/library/tools?" + urlencode({"folder_id": folder_id})
+
+
+def _safe_queue_return(value: str, fallback: str = "/queue") -> str:
+    parsed = urlsplit(value)
+    if parsed.path != "/queue" or parsed.scheme or parsed.netloc:
+        return fallback
+    params = parse_qs(parsed.query)
+    view = params.get("view", ["activity"])[0]
+    if view not in {"activity", "review"}:
+        return fallback
+    allowed = {"view": view} if view == "review" else {}
+    for name in ("page", "page_size", "job_id"):
+        raw = params.get(name, [""])[0]
+        if raw.isdigit():
+            allowed[name] = int(raw)
+    status_filter = params.get("filter", [""])[0]
+    if status_filter in {"all", "active", "review", "failed", "finished"}:
+        allowed["filter"] = status_filter
+    reason = params.get("reason", [""])[0]
+    if reason == "all" or reason in {r.value for r in ReviewReason}:
+        allowed["reason"] = reason
+    return "/queue?" + urlencode(allowed) if allowed else "/queue"
+
+
+def _review_context(request: Request) -> dict[str, Any]:
+    params = request.query_params
+    raw_page = params.get("page", "1")
+    raw_page_size = params.get("page_size", "50")
+    reason = params.get("reason", "")
+    return {
+        "return_page": max(1, int(raw_page)) if raw_page.isdigit() else 1,
+        "return_page_size": int(raw_page_size)
+        if raw_page_size.isdigit() and int(raw_page_size) in _LIBRARY_PAGE_SIZES else 50,
+        "return_reason": reason if reason in {value.value for value in ReviewReason} else "",
+    }
+
+
+def _contribution_page_url(
+    request: Request, job_id: int, mode: str, contribution_id: int | None = None,
+) -> str:
+    context = _review_context(request)
+    params = {
+        "mode": mode if mode in {"release", "standalone"} else "release",
+        "page": context["return_page"],
+        "page_size": context["return_page_size"],
+    }
+    if contribution_id:
+        params["contribution_id"] = contribution_id
+    if context["return_reason"]:
+        params["reason"] = context["return_reason"]
+    return f"/review/{job_id}/contribute?" + urlencode(params)
+
+
 @app.get("/library", response_class=HTMLResponse)
 def library(
     request: Request,
@@ -2506,6 +2760,7 @@ def library(
     page_size: int = 50,
     sort: str = "album",
     dir: str = "asc",
+    track_id: str | None = None,
 ):
     from .library.actions import LIBRARY_ACTIONS
     # Only fall back to the saved cookie for params the URL didn't specify —
@@ -2538,8 +2793,10 @@ def library(
     page = max(1, page)
     with session() as s:
         folders = s.exec(select(LibraryFolder).order_by(LibraryFolder.priority, LibraryFolder.id)).all()
-        active_id = fid or (folders[0].id if folders else None)
+        active_id = fid if fid is not None else (folders[0].id if folders else None)
+        open_track = s.get(Track, int(track_id)) if track_id and track_id.isdigit() else None
         tracks, total = _query_tracks(s, active_id, q, page, page_size, sort, dir)
+    folder_available = active_id is None or any(f.id == active_id for f in folders)
     total_pages = max(1, (total + page_size - 1) // page_size)
     response = templates.TemplateResponse(
         request,
@@ -2548,6 +2805,11 @@ def library(
             "request": request,
             "folders": folders,
             "active_id": active_id,
+            "folder_available": folder_available,
+            "open_track": open_track,
+            "albums": _existing_albums() if open_track else [],
+            "form_values": getattr(request.state, "library_form_values", None),
+            "action_error": getattr(request.state, "library_action_error", None),
             "library_actions": [(k, v[0], v[1]) for k, v in LIBRARY_ACTIONS.items()],
             "tracks": tracks,
             "q": q,
@@ -2558,7 +2820,7 @@ def library(
             "total_pages": total_pages,
             "sort": sort,
             "dir": dir,
-            "active_page": "library",
+            "active_page": "tracks",
             "settings": settings(),
         },
     )
@@ -2626,7 +2888,29 @@ def _query_tracks(s, folder_id, q, page, page_size, sort, dir):
 def library_folders(request: Request, _: None = Depends(require_auth)):
     with session() as s:
         folders = s.exec(select(LibraryFolder).order_by(LibraryFolder.priority, LibraryFolder.id)).all()
-    return templates.TemplateResponse(request, "library_folders.html", {"request": request, "folders": folders, "active_page": "library"})
+    return templates.TemplateResponse(request, "library_folders.html", {"request": request, "folders": folders, "active_page": "tracks"})
+
+
+@app.get("/library/tools", response_class=HTMLResponse)
+def library_tools(
+    request: Request, _: None = Depends(require_auth), folder_id: str | None = None,
+):
+    from .library.actions import LIBRARY_ACTIONS
+
+    selected_id = int(folder_id) if folder_id and folder_id.isdigit() else None
+    with session() as s:
+        folders = s.exec(select(LibraryFolder).order_by(LibraryFolder.priority, LibraryFolder.id)).all()
+    if selected_id is None and folders:
+        selected_id = folders[0].id
+    return templates.TemplateResponse(request, "library_tools.html", {
+        "request": request,
+        "folders": folders,
+        "active_id": selected_id,
+        "folder_available": selected_id is None or any(f.id == selected_id for f in folders),
+        "library_actions": [(key, *value[:2]) for key, value in LIBRARY_ACTIONS.items()],
+        "settings": settings(),
+        "active_page": "tools",
+    })
 
 
 @app.post("/library/folders")
@@ -2676,7 +2960,12 @@ def library_folders_delete(folder_id: int, request: Request, _: None = Depends(r
 
 
 @app.post("/library/scan")
-def library_scan(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
+def library_scan(
+    request: Request, _: None = Depends(require_auth), folder_id: int = Form(...),
+    return_to: str = Form("/library"),
+):
+    back = ("/library/tools?" + urlencode({"folder_id": folder_id})
+            if return_to == "/library/tools" else "/library")
     with session() as s:
         f = s.get(LibraryFolder, folder_id)
         if not f:
@@ -2685,15 +2974,20 @@ def library_scan(request: Request, _: None = Depends(require_auth), folder_id: i
 
     from .library.scanner import scan_folder
     job_id = tasks.run_task("scan", f"Scan {label}", lambda ctx: scan_folder(folder_path, fid, ctx=ctx))
-    return _toast_response("/library", "Folder scan started — track it on the Jobs page.", job_id=job_id)
+    return _action_response(request, back, "Folder scan queued.", job_id=job_id)
 
 
 @app.post("/library/organize")
-def library_organize(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
+def library_organize(
+    request: Request, _: None = Depends(require_auth), folder_id: int = Form(...),
+    return_to: str = Form("/library"),
+):
+    back = ("/library/tools?" + urlencode({"folder_id": folder_id})
+            if return_to == "/library/tools" else "/library")
     # Same guard as the batches: organize moves files, and two file-moving
     # background tasks racing over one folder is what the guard prevents.
     if msg := _batch_guard():
-        return _toast_response("/library", msg, "error")
+        return _action_response(request, back, msg, "error")
     with session() as s:
         f = s.get(LibraryFolder, folder_id)
         if not f:
@@ -2701,8 +2995,8 @@ def library_organize(request: Request, _: None = Depends(require_auth), folder_i
         fid, label = f.id, (f.label or f.path)
 
     from .library.organizer import organize_folder
-    tasks.run_task("organize", f"Organize {label}", lambda ctx: organize_folder(fid, ctx=ctx))
-    return _toast_response("/library", "Folder organization started — track it on the Jobs page.")
+    job_id = tasks.run_task("organize", f"Organize {label}", lambda ctx: organize_folder(fid, ctx=ctx))
+    return _action_response(request, back, "Organization queued. Files move without re-tagging.", job_id=job_id)
 
 
 @app.post("/library/bulk-retag")
@@ -2713,6 +3007,7 @@ def library_bulk_retag(
     folder_id: str = Form(""),
     dry_run_mode: str | None = Form(None),
     dry_run: str | None = Form(None),
+    return_to: str = Form("/library"),
 ):
     """THE re-tag entry point: every file goes through the one tagging pass
     (identify → tag → move, album-first). Takes either an explicit server
@@ -2723,6 +3018,13 @@ def library_bulk_retag(
     hung the browser until the walk finished. Path validation stays
     in-request so a typo still gets an immediate error toast."""
     from .ingest.bulk import enqueue_folder
+    if return_to not in {"/library", "/library/tools", "/import"}:
+        return_to = "/library"
+    back = (
+        return_to + "?" + urlencode({"folder_id": int(folder_id)})
+        if return_to == "/library/tools" and folder_id.isdigit()
+        else return_to
+    )
     # source_path is optional at the API layer so a blank submit surfaces a
     # friendly toast instead of a raw 422 validation page.
     sp = source_path.strip()
@@ -2732,27 +3034,22 @@ def library_bulk_retag(
             if f:
                 sp = f.path
     if not sp:
-        return _toast("Enter a folder path first.", "error")
+        return _action_response(request, back, "Enter a server folder path first.", "error")
     src = Path(sp)
     if not src.exists() or not src.is_dir():
-        return _toast(f"Not a directory: {src}", "error")
+        return _action_response(request, back, f"Not a server directory: {src}", "error")
     try:
         use_dry_run = _dry_run_override(dry_run_mode, dry_run)
     except ValueError as exc:
-        return _toast(str(exc), "error")
+        return _action_response(request, back, str(exc), "error")
 
     def _run(ctx) -> str:
         count = enqueue_folder(src, dry_run=use_dry_run, ctx=ctx)
         return f"{count} file(s) enqueued"
 
     job_id = tasks.run_task("retag", f"Re-tag {sp}", _run)
-    msg = "Re-tag queued — files are being enqueued in the background; track progress on the Queue page."
-    if request.headers.get("hx-request"):
-        # Dashboard form posts via htmx with hx-swap="none": a 303 would be
-        # followed by the XHR and its HX-Trigger toast lost — return the
-        # no-navigation toast instead.
-        return _toast(msg)
-    return _toast_response("/library", msg, job_id=job_id)
+    msg = "Re-tag queued — identification, tag writes, and moves follow the selected run mode and review gates."
+    return _action_response(request, back, msg, job_id=job_id)
 
 
 @app.post("/library/retag-selected")
@@ -2763,18 +3060,34 @@ def library_retag_selected(
     dry_run_mode: str | None = Form(None),
     dry_run: str | None = Form(None),
     select_all_folder: str = Form(default=""),
+    folder_id: str = Form(""),
+    q: str = Form(""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+    sort: str = Form("album"),
+    dir: str = Form("asc"),
+    return_to: str = Form("/library"),
 ):
     """Enqueue specific tracks by their Track.id for re-tagging.
 
     When ``select_all_folder`` is set the entire folder is enqueued,
     bypassing the per-page checkbox selection.
     """
+    back = (
+        "/library/tools?" + urlencode({"folder_id": int(folder_id)})
+        if return_to == "/library/tools" and folder_id.isdigit()
+        else _library_return_url(folder_id or None, q, page, page_size, sort, dir)
+    )
     try:
         use_dry_run = _dry_run_override(dry_run_mode, dry_run)
     except ValueError as exc:
-        return _toast(str(exc), "error")
+        return _action_response(request, back, str(exc), "error")
+    if select_all_folder and track_ids:
+        return _action_response(request, back, "Choose page tracks or the whole folder, not both.", "error")
     if not track_ids and not select_all_folder:
-        return _toast_response("/library", "Select at least one track.", "error")
+        return _action_response(request, back, "Select at least one track.", "error")
+    if select_all_folder.isdigit() and folder_id.isdigit() and select_all_folder != folder_id:
+        return _action_response(request, back, "The selected folder changed. Review the scope and try again.", "error")
 
     def _run(ctx) -> str:
         if select_all_folder.strip().isdigit():
@@ -2803,7 +3116,8 @@ def library_retag_selected(
             with path_lock(path):
                 with session() as s:
                     track = s.get(Track, tid)
-                    if not track or track.protected or track.path != path_str:
+                    if (not track or track.protected or track.path != path_str
+                            or (folder_id.isdigit() and track.library_folder_id != int(folder_id))):
                         continue
                     if not path.exists():
                         continue
@@ -2819,9 +3133,7 @@ def library_retag_selected(
         return f"{queued} track(s) queued for re-tagging"
 
     job_id = tasks.run_task("retag", "Re-tag selected tracks", _run)
-    return _toast_response(
-        "/library", "Selected tracks queued for re-tagging.", job_id=job_id
-    )
+    return _action_response(request, back, "Selected tracks queued for re-tagging.", job_id=job_id)
 
 
 def _dry_run_override(mode: str | None, legacy: str | None) -> bool | None:
@@ -2843,7 +3155,11 @@ def _dry_run_override(mode: str | None, legacy: str | None) -> bool | None:
 
 
 @app.post("/library/tracks/{track_id}/delete")
-def library_track_delete(track_id: int, request: Request, _: None = Depends(require_auth)):
+def library_track_delete(
+    track_id: int, request: Request, _: None = Depends(require_auth),
+    folder_id: str = Form(""), q: str = Form(""), page: int = Form(1),
+    page_size: int = Form(50), sort: str = Form("album"), dir: str = Form("asc"),
+):
     """Remove a Track row from the library DB. The file on disk is untouched.
 
     Useful for "stuck" entries whose file was moved or deleted outside
@@ -2854,13 +3170,15 @@ def library_track_delete(track_id: int, request: Request, _: None = Depends(requ
         if not track:
             raise HTTPException(404)
         name = Path(track.path).name
+        back = _library_return_url(
+            folder_id or track.library_folder_id, q, page, page_size, sort, dir
+        )
         # Detach any jobs referencing this track so the FK doesn't dangle.
         for j in s.exec(select(Job).where(Job.track_id == track_id)).all():
             j.track_id = None
             s.add(j)
         s.delete(track)
         s.commit()
-    back = request.headers.get("referer", "/library")
     return _toast_response(back, f"Removed {name} from the library list (file not touched).")
 
 
@@ -2900,7 +3218,11 @@ def _existing_albums() -> list[dict[str, Any]]:
 
 
 @app.get("/library/tracks/{track_id}/edit", response_class=HTMLResponse)
-def library_track_edit_modal(track_id: int, request: Request, _: None = Depends(require_auth)):
+def library_track_edit_modal(
+    track_id: int, request: Request, _: None = Depends(require_auth),
+    folder_id: str | None = None, q: str = "", page: int = 1, page_size: int = 50,
+    sort: str = "album", dir: str = "asc",
+):
     """HTMX partial: the per-track edit menu (manual tags, MB/AcoustID pull,
     protect-from-overwrite, synced lyrics, link-to-album) opened by clicking
     a track title."""
@@ -2908,9 +3230,39 @@ def library_track_edit_modal(track_id: int, request: Request, _: None = Depends(
         track = s.get(Track, track_id)
         if not track:
             raise HTTPException(404)
+        track_folder_id = track.library_folder_id
+    if not _is_htmx(request):
+        selected_folder = folder_id if folder_id and folder_id.isdigit() else track_folder_id
+        return RedirectResponse(
+            _library_return_url(selected_folder, q, page, page_size, sort, dir, track_id),
+            status_code=303,
+        )
     return templates.TemplateResponse(request, "_track_edit_modal.html", {
         "request": request, "t": track, "albums": _existing_albums(),
+        "folder_id": folder_id or track_folder_id, "q": q, "page": page,
+        "page_size": page_size, "sort": sort, "dir": dir,
     })
+
+
+@app.get("/musicbrainz/cover-preview/{release_id}")
+def musicbrainz_cover_preview(
+    release_id: str, _: None = Depends(require_auth),
+):
+    """Same-origin, size-capped front-cover thumbnail by validated release MBID."""
+    if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", release_id):
+        raise HTTPException(404)
+    from .tagging.coverart import fetch_preview_for_release
+    try:
+        cover = fetch_preview_for_release(release_id)
+    except Exception as exc:
+        log.info("cover preview unavailable for release %s: %s", release_id, exc)
+        raise HTTPException(502, "Cover preview unavailable") from exc
+    if not cover:
+        raise HTTPException(404, "No cover preview available")
+    return Response(
+        cover.data, media_type=cover.mime,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 @app.post("/library/tracks/{track_id}/edit")
@@ -2926,6 +3278,12 @@ def library_track_edit_save(
     track_total: str = Form(""),
     disc_num: str = Form(""),
     disc_total: str = Form(""),
+    folder_id: str = Form(""),
+    q: str = Form(""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+    sort: str = Form("album"),
+    dir: str = Form("asc"),
 ):
     """Save a manual tag correction — updates only these fields on disk,
     leaving the rest of the file's tags (genres, dates, MB ids, lyrics)
@@ -2939,9 +3297,20 @@ def library_track_edit_save(
         track = s.get(Track, track_id)
         if not track:
             raise HTTPException(404)
+        selected_folder = folder_id if folder_id.isdigit() else track.library_folder_id
+        back = _library_return_url(selected_folder, q, page, page_size, sort, dir, track_id)
         p = Path(track.path)
         if not p.exists():
-            return _toast_response("/library", f"{p.name}: file not found on disk.", "error")
+            request.state.library_form_values = {
+                "title": title, "artist": artist, "album": album, "album_artist": album_artist,
+                "track_num": track_num, "track_total": track_total,
+                "disc_num": disc_num, "disc_total": disc_total,
+            }
+            request.state.library_action_error = f"{p.name}: file not found on disk."
+            response = library(request, None, folder_id=str(selected_folder or ""), q=q, page=page,
+                               page_size=page_size, sort=sort, dir=dir, track_id=str(track_id))
+            response.status_code = 422
+            return response
         fields = dict(
             title=title.strip() or None,
             artist=artist.strip() or None,
@@ -2962,7 +3331,16 @@ def library_track_edit_save(
             with path_lock(p):
                 write_basic_tags(p, **fields, clear_blanks=True)
         except Exception as e:
-            return _toast_response("/library", f"{p.name}: tag write failed: {e}", "error")
+            request.state.library_form_values = {
+                "title": title, "artist": artist, "album": album, "album_artist": album_artist,
+                "track_num": track_num, "track_total": track_total,
+                "disc_num": disc_num, "disc_total": disc_total,
+            }
+            request.state.library_action_error = f"{p.name}: tag write failed: {e}"
+            response = library(request, None, folder_id=str(selected_folder or ""), q=q, page=page,
+                               page_size=page_size, sort=sort, dir=dir, track_id=str(track_id))
+            response.status_code = 422
+            return response
         track.title = fields["title"]
         track.artist = fields["artist"]
         track.album = fields["album"]
@@ -2974,9 +3352,7 @@ def library_track_edit_save(
         s.add(track)
         s.commit()
         folder_id = track.library_folder_id
-    return _toast_response(
-        f"/library?folder_id={folder_id or ''}", f"Tags updated for {p.name}."
-    )
+    return _toast_response(back, f"Tags updated for {p.name}.")
 
 
 @app.post("/library/tracks/{track_id}/link-album")
@@ -2987,6 +3363,13 @@ def library_track_link_album(
     mb_album_id: str = Form(""),
     album: str = Form(""),
     album_artist: str = Form(""),
+    album_index: int | None = Form(None),
+    folder_id: str = Form(""),
+    q: str = Form(""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+    sort: str = Form("album"),
+    dir: str = Form("asc"),
 ):
     """Inherit album-shared fields from an existing library album onto this
     track — for an orphan/mistagged single that actually belongs to an album
@@ -3001,19 +3384,28 @@ def library_track_link_album(
         track = s.get(Track, track_id)
         if not track:
             raise HTTPException(404)
+        back = _library_return_url(folder_id or track.library_folder_id, q, page, page_size, sort, dir, track_id)
+        if album_index is not None:
+            albums = _existing_albums()
+            if album_index < 0 or album_index >= len(albums):
+                return _toast_response(back, "Choose an album from the list.", "error")
+            choice = albums[album_index]
+            mb_album_id = choice["mb_album_id"] or ""
+            album = choice["album"] or ""
+            album_artist = choice["album_artist"] or ""
         query = select(Track)
         if mb_album_id.strip():
             query = query.where(Track.mb_album_id == mb_album_id.strip())
         elif album.strip():
             query = query.where(Track.album == album.strip(), Track.album_artist == (album_artist.strip() or None))
         else:
-            return _toast_response("/library", "Pick an album first.", "error")
+            return _toast_response(back, "Pick an album first.", "error")
         rep = s.exec(query).first()
         if not rep:
-            return _toast_response("/library", "Album not found.", "error")
+            return _toast_response(back, "Album not found.", "error")
         p = Path(track.path)
         if not p.exists():
-            return _toast_response("/library", f"{p.name}: file not found on disk.", "error")
+            return _toast_response(back, f"{p.name}: file not found on disk.", "error")
         fields = dict(
             album=rep.album,
             album_artist=rep.album_artist,
@@ -3027,7 +3419,7 @@ def library_track_link_album(
             with path_lock(p):
                 write_album_link_tags(p, **fields)
         except Exception as e:
-            return _toast_response("/library", f"{p.name}: tag write failed: {e}", "error")
+            return _toast_response(back, f"{p.name}: tag write failed: {e}", "error")
         track.album = fields["album"]
         track.album_artist = fields["album_artist"]
         track.disc_total = fields["disc_total"]
@@ -3036,12 +3428,15 @@ def library_track_link_album(
         track.mb_release_group_id = fields["mb_release_group_id"]
         s.add(track)
         s.commit()
-        folder_id = track.library_folder_id
-    return _toast_response(f"/library?folder_id={folder_id or ''}", f"Linked {p.name} to album.")
+    return _toast_response(back, f"Linked {p.name} to album.")
 
 
 @app.post("/library/tracks/{track_id}/protect")
-def library_track_protect_toggle(track_id: int, request: Request, _: None = Depends(require_auth)):
+def library_track_protect_toggle(
+    track_id: int, request: Request, _: None = Depends(require_auth),
+    return_folder_id: str = Form("", alias="folder_id"), q: str = Form(""), page: int = Form(1),
+    page_size: int = Form(50), sort: str = Form("album"), dir: str = Form("asc"),
+):
     """Toggle overwrite protection for one track.
 
     Sets ``Track.protected`` (so library batch actions in actions.py skip it)
@@ -3087,7 +3482,7 @@ def library_track_protect_toggle(track_id: int, request: Request, _: None = Depe
         store().transact(_remove)
 
     msg = "Protected from overwrite." if now_protected else "Protection removed."
-    return _toast_response(f"/library?folder_id={folder_id or ''}", msg)
+    return _toast_response(_library_return_url(return_folder_id or folder_id, q, page, page_size, sort, dir, track_id), msg)
 
 
 @app.post("/library/tracks/{track_id}/identify", response_class=HTMLResponse)
@@ -3165,6 +3560,12 @@ def library_track_apply_match(
     pick: str = Form(default=""),
     manual_recording_id: str = Form(default=""),
     manual_release_id: str = Form(default=""),
+    folder_id: str = Form(default=""),
+    q: str = Form(default=""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+    sort: str = Form("album"),
+    dir: str = Form("asc"),
 ):
     """Write the chosen MusicBrainz recording/release onto this file in place
     (tags + cover art) and refresh its Track row. The file is not moved —
@@ -3176,18 +3577,18 @@ def library_track_apply_match(
     rec = rec or manual_recording_id.strip()
     rel = rel or manual_release_id.strip()
     if not rec or not rel:
-        return _toast_response("/library", "Pick a match first.", "error")
+        return _toast_response(_library_return_url(folder_id or None, q, page, page_size, sort, dir, track_id), "Pick a match first.", "error")
 
     with session() as s:
         track = s.get(Track, track_id)
         if not track:
             raise HTTPException(404)
-        folder_id = track.library_folder_id
+        folder_id = folder_id or track.library_folder_id
 
     from .library.retag import apply_match
     ok, msg = apply_match(track_id, rec, rel)
     return _toast_response(
-        f"/library?folder_id={folder_id or ''}", msg, "success" if ok else "error"
+        _library_return_url(folder_id, q, page, page_size, sort, dir, track_id), msg, "success" if ok else "error"
     )
 
 
@@ -3211,7 +3612,9 @@ def library_track_fetch_lyrics(
         folder_id = track.library_folder_id
         filename = Path(track.path).name
 
-    back = next if next.startswith("/") and not next.startswith("//") else ""
+    back = _safe_ui_return_url(
+        next, _library_return_url(folder_id, track_id=track_id)
+    )
     from .library.actions import fetch_lyrics_for_track
 
     job_id = tasks.run_task(
@@ -3220,7 +3623,7 @@ def library_track_fetch_lyrics(
         lambda ctx: fetch_lyrics_for_track(track_id, ctx=ctx),
     )
     return _toast_response(
-        back or f"/library?folder_id={folder_id or ''}",
+        back,
         f"Lyrics fetch started for {filename} — track it on the Jobs page.",
         job_id=job_id,
     )
@@ -3234,9 +3637,9 @@ def library_fetch_lyrics(
 ):
     """Fetch and embed lyrics for all tracks in a folder without re-tagging."""
     from .library.actions import fetch_lyrics_for_folder
-    tasks.run_task("fetch_lyrics", f"Fetch lyrics (folder {folder_id})",
-                   lambda ctx: fetch_lyrics_for_folder(folder_id, ctx=ctx))
-    return _toast_response("/library", "Lyrics fetch started — track it on the Jobs page.")
+    job_id = tasks.run_task("fetch_lyrics", f"Fetch lyrics (folder {folder_id})",
+                            lambda ctx: fetch_lyrics_for_folder(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "Lyrics fetch queued.", job_id=job_id)
 
 
 @app.post("/library/repair-ttml")
@@ -3268,19 +3671,25 @@ async def library_actions_run(
     form = await request.form()
     requested = list(dict.fromkeys(form.getlist("action_keys")))
     selected = [(key, LIBRARY_ACTIONS[key]) for key in requested if key in LIBRARY_ACTIONS]
+    back = "/library/tools?" + urlencode({"folder_id": folder_id})
+    with session() as s:
+        if not s.get(LibraryFolder, folder_id):
+            return _action_response(request, back, "That library folder is unavailable.", "error")
     if not selected:
-        return _toast_response("/library", "Select at least one helper or report.", "error")
+        return _action_response(request, back, "Select at least one library action.", "error")
 
+    queued_ids = []
     for key, (label, _description, fn) in selected:
-        tasks.run_task(
+        queued_ids.append(tasks.run_task(
             key,
             f"{label} (folder {folder_id})",
             lambda ctx, action=fn: action(folder_id, ctx=ctx),
-        )
+        ))
     count = len(selected)
-    return _toast_response(
-        "/library",
-        f"Queued {count} helper/report job{'s' if count != 1 else ''} — track them on the Queue page.",
+    return _action_response(
+        request, back,
+        f"Queued {count} library action(s). Open the linked job or Activity for status.",
+        job_id=queued_ids[0],
     )
 
 
@@ -3292,9 +3701,9 @@ def library_tag_advisories(
 ):
     """Re-evaluate advisory rating from existing embedded lyrics."""
     from .library.actions import tag_advisories_for_folder
-    tasks.run_task("tag_advisories", f"Tag advisories (folder {folder_id})",
-                   lambda ctx: tag_advisories_for_folder(folder_id, ctx=ctx))
-    return _toast_response("/library", "Advisory tagging started — track it on the Queue page.")
+    job_id = tasks.run_task("tag_advisories", f"Tag advisories (folder {folder_id})",
+                            lambda ctx: tag_advisories_for_folder(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "Advisory tagging queued.", job_id=job_id)
 
 
 @app.post("/library/fix-genres")
@@ -3302,12 +3711,16 @@ def library_fix_genres(
     request: Request,
     _: None = Depends(require_auth),
     folder_id: int = Form(...),
+    section: str = Form("genres"),
+    page: int = Form(1),
+    page_size: int = Form(50),
 ):
     """Backfill missing genres from MusicBrainz for tracks that have none."""
     from .library.actions import fix_genres_for_folder
-    tasks.run_task("fix_genres", f"Fix genres (folder {folder_id})",
-                   lambda ctx: fix_genres_for_folder(folder_id, ctx=ctx))
-    return _toast_response("/library", "Genre backfill started — track it on the Queue page.")
+    job_id = tasks.run_task("fix_genres", f"Fix genres (folder {folder_id})",
+                            lambda ctx: fix_genres_for_folder(folder_id, ctx=ctx))
+    back = f"/completions?{urlencode({'section': section if section in _COMPLETIONS_SECTIONS else 'genres', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
+    return _action_response(request, back, "Genre backfill queued.", job_id=job_id)
 
 
 @app.post("/library/fetch-covers")
@@ -3315,60 +3728,70 @@ def library_fetch_covers(
     request: Request,
     _: None = Depends(require_auth),
     folder_id: int = Form(...),
+    section: str = Form("covers"),
+    page: int = Form(1),
+    page_size: int = Form(50),
 ):
     """Fetch and embed cover art for tracks that have MB IDs."""
     from .library.actions import fetch_covers_for_folder
-    tasks.run_task("fetch_covers", f"Fetch covers (folder {folder_id})",
-                   lambda ctx: fetch_covers_for_folder(folder_id, ctx=ctx))
-    return _toast_response("/library", "Cover fetch started — track it on the Jobs page.")
+    job_id = tasks.run_task("fetch_covers", f"Fetch covers (folder {folder_id})",
+                            lambda ctx: fetch_covers_for_folder(folder_id, ctx=ctx))
+    back = f"/completions?{urlencode({'section': section if section in _COMPLETIONS_SECTIONS else 'covers', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
+    return _action_response(request, back, "Cover-art fetch queued.", job_id=job_id)
 
 
 @app.post("/library/extract-covers")
 def library_extract_covers(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import extract_embedded_covers
-    tasks.run_task("extract_covers", f"Extract embedded covers (folder {folder_id})",
-                   lambda ctx: extract_embedded_covers(folder_id, ctx=ctx))
-    return _toast_response("/library", "Cover extraction started — track it on the Queue page.")
+    job_id = tasks.run_task("extract_covers", f"Extract embedded covers (folder {folder_id})",
+                            lambda ctx: extract_embedded_covers(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "Embedded-cover extraction queued.", job_id=job_id)
 
 
 @app.post("/library/replaygain")
 def library_replaygain(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import recompute_replaygain
-    tasks.run_task("replaygain", f"Recompute ReplayGain (folder {folder_id})",
-                   lambda ctx: recompute_replaygain(folder_id, ctx=ctx))
-    return _toast_response("/library", "ReplayGain recompute started (requires rsgain/loudgain).")
+    job_id = tasks.run_task("replaygain", f"Recompute ReplayGain (folder {folder_id})",
+                            lambda ctx: recompute_replaygain(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "ReplayGain queued (requires rsgain or loudgain).", job_id=job_id)
 
 
 @app.post("/library/verify-integrity")
 def library_verify_integrity(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import verify_integrity
-    tasks.run_task("verify_integrity", f"Verify integrity (folder {folder_id})",
-                   lambda ctx: verify_integrity(folder_id, ctx=ctx))
-    return _toast_response("/library", "Integrity check started — track it on the Queue page.")
+    job_id = tasks.run_task("verify_integrity", f"Verify integrity (folder {folder_id})",
+                            lambda ctx: verify_integrity(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "File-integrity check queued.", job_id=job_id)
 
 
 @app.post("/library/find-missing-tracks")
-def library_find_missing_tracks(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
+def library_find_missing_tracks(
+    request: Request, _: None = Depends(require_auth), folder_id: int = Form(...),
+    page: int = Form(1), page_size: int = Form(50),
+):
     from .library.actions import find_missing_tracks
-    tasks.run_task("find_missing_tracks", f"Find missing tracks (folder {folder_id})",
-                   lambda ctx: find_missing_tracks(folder_id, ctx=ctx))
-    return _toast_response("/library", "Missing-track scan started — results land on the Library page's Incomplete tab.")
+    job_id = tasks.run_task("find_missing_tracks", f"Find missing tracks (folder {folder_id})",
+                            lambda ctx: find_missing_tracks(folder_id, ctx=ctx))
+    back = f"/completions?{urlencode({'section': 'missing-tracks', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
+    return _action_response(request, back, "Incomplete-album comparison queued.", job_id=job_id)
 
 
 @app.post("/library/find-duplicates")
 def library_find_duplicates(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import find_duplicates
-    tasks.run_task("find_duplicates", f"Find duplicates (folder {folder_id})",
-                   lambda ctx: find_duplicates(folder_id, ctx=ctx))
-    return _toast_response("/library", "Duplicate scan started (report only) — see the job log.")
+    job_id = tasks.run_task("find_duplicates", f"Find duplicates (folder {folder_id})",
+                            lambda ctx: find_duplicates(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "Duplicate report queued; no files are changed.", job_id=job_id)
 
 
 @app.post("/library/prune")
 def library_prune(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
+    if msg := _batch_guard():
+        return _action_response(request, _library_tools_url(folder_id), msg, "error")
     from .library.actions import prune_library
-    tasks.run_task("prune", f"Prune junk & empty folders (folder {folder_id})",
-                   lambda ctx: prune_library(folder_id, ctx=ctx))
-    return _toast_response("/library", "Prune started — junk files and empty folders will be removed.")
+    job_id = tasks.run_task("prune", f"Prune junk & empty folders (folder {folder_id})",
+                            lambda ctx: prune_library(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "Prune queued: non-audio junk and empty folders will be deleted.", job_id=job_id)
 
 
 @app.post("/library/cleanup")
@@ -3383,32 +3806,40 @@ def library_cleanup(
     from .library.actions import cleanup_library
     do_apply = bool(apply)
     if do_apply and (msg := _batch_guard()):
-        return _toast_response("/library", msg, "error")
+        return _action_response(request, _library_tools_url(folder_id), msg, "error")
     mode = "apply" if do_apply else "report"
-    tasks.run_task("cleanup", f"Library cleanup [{mode}] (folder {folder_id})",
-                   lambda ctx: cleanup_library(folder_id, ctx=ctx, apply=do_apply))
-    return _toast_response(
-        "/library",
-        "Cleanup (apply) started — twins merged, leftovers quarantined, nothing deleted."
-        if do_apply else "Cleanup report started — see the job log; nothing is changed.",
+    job_id = tasks.run_task("cleanup", f"Library cleanup [{mode}] (folder {folder_id})",
+                            lambda ctx: cleanup_library(folder_id, ctx=ctx, apply=do_apply))
+    return _action_response(
+        request, _library_tools_url(folder_id),
+        "Cleanup queued: eligible folders may be merged and leftovers quarantined; no audio is deleted."
+        if do_apply else "Cleanup report queued; no files are changed.",
+        job_id=job_id,
     )
 
 
 @app.post("/library/scan-health")
-def library_scan_health(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
+def library_scan_health(
+    request: Request, _: None = Depends(require_auth), folder_id: int = Form(...),
+    section: str = Form("covers"), page: int = Form(1), page_size: int = Form(50),
+):
     """Refresh the Completions page's covers/genres snapshot (read-only)."""
     from .library.actions import scan_health
     job_id = tasks.run_task("health_scan", f"Health scan (folder {folder_id})",
                             lambda ctx: scan_health(folder_id, ctx=ctx))
-    return _toast_response("/completions", "Health scan started — sections refresh when it finishes.", job_id=job_id)
+    section = section if section in {"covers", "genres"} else "covers"
+    back = f"/completions?{urlencode({'section': section, 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
+    return _action_response(request, back, f"Cover/genre snapshot refresh queued for folder {folder_id}.", job_id=job_id)
 
 
 @app.post("/library/validate-tags")
-def library_validate_tags(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
+def library_validate_tags(
+    request: Request, _: None = Depends(require_auth), folder_id: int = Form(...),
+):
     from .library.actions import validate_tags
-    tasks.run_task("validate_tags", f"Validate tags (folder {folder_id})",
-                   lambda ctx: validate_tags(folder_id, ctx=ctx))
-    return _toast_response("/library", "Tag validation started (report only) — see the job log.")
+    job_id = tasks.run_task("validate_tags", f"Validate tags (folder {folder_id})",
+                            lambda ctx: validate_tags(folder_id, ctx=ctx))
+    return _action_response(request, _library_tools_url(folder_id), "Tag validation queued; report only.", job_id=job_id)
 
 
 def _batch_guard() -> str | None:
@@ -3436,14 +3867,20 @@ def library_incomplete_redirect(request: Request, _: None = Depends(require_auth
 
 
 @app.post("/library/incomplete/{row_id}/delete")
-def library_incomplete_delete(row_id: int, request: Request, _: None = Depends(require_auth)):
+def library_incomplete_delete(
+    row_id: int, request: Request, _: None = Depends(require_auth),
+    page: int = Form(1), page_size: int = Form(50),
+):
     from .models import IncompleteAlbum
     with session() as s:
         row = s.get(IncompleteAlbum, row_id)
         if row:
             s.delete(row)
             s.commit()
-    return _toast_response("/completions", "Dismissed.")
+    return _toast_response(
+        f"/completions?{urlencode({'section': 'missing-tracks', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}",
+        "Dismissed finding.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3516,18 +3953,30 @@ def _completions_counts() -> dict:
 
 
 @app.get("/completions", response_class=HTMLResponse)
-def completions(request: Request, _: None = Depends(require_auth)):
-    """Library-health report: gaps and duplicates, live + snapshot sections."""
+def completions(
+    request: Request, _: None = Depends(require_auth),
+    section: str = "missing-tracks", page: int = 1, page_size: int = 50,
+):
+    """Library Health index and the one selected server-rendered report."""
+    section = section if section in _COMPLETIONS_SECTIONS else "missing-tracks"
+    page = max(1, page)
+    if page_size not in _LIBRARY_PAGE_SIZES:
+        page_size = 50
     with session() as s:
         folders = s.exec(
             select(LibraryFolder).order_by(LibraryFolder.priority, LibraryFolder.id)
         ).all()
+    report_response = completions_section(section, request, None, page, page_size)
     return templates.TemplateResponse(request, "completions.html", {
         "request": request,
         "counts": _completions_counts(),
         "folders": folders,
         "sections": list(_COMPLETIONS_SECTIONS),
-        "active_page": "completions",
+        "section": section,
+        "page": page,
+        "page_size": page_size,
+        "report_html": report_response.body.decode("utf-8"),
+        "active_page": "health",
     })
 
 
@@ -3611,7 +4060,11 @@ def completions_section(
 
 
 @app.post("/completions/item/{row_id}/delete")
-def completions_item_delete(row_id: int, request: Request, _: None = Depends(require_auth)):
+def completions_item_delete(
+    row_id: int, request: Request, _: None = Depends(require_auth),
+    section: str = Form("covers"), page: int = Form(1),
+    page_size: int = Form(50),
+):
     """Dismiss one snapshot health finding (advisory only, never touches files)."""
     from .models import HealthItem
     with session() as s:
@@ -3619,7 +4072,9 @@ def completions_item_delete(row_id: int, request: Request, _: None = Depends(req
         if row:
             s.delete(row)
             s.commit()
-    return _toast_response("/completions", "Dismissed.")
+    section = section if section in {"covers", "genres"} else "covers"
+    back = f"/completions?{urlencode({'section': section, 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
+    return _toast_response(back, "Dismissed finding.")
 
 
 @app.get("/api/mb-search", response_class=HTMLResponse)

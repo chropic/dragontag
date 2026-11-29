@@ -401,8 +401,11 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
             continue
         try:
             with ExitStack() as locks:
-                for _, path, _ in sorted(lock_files, key=lambda row: str(row[1])):
-                    locks.enter_context(filelock.path_lock(path))
+                lock_paths = sorted(
+                    {filelock._key(path) for _, path, _ in lock_files}
+                )
+                for path in lock_paths:
+                    locks.enter_context(filelock.path_lock(Path(path)))
                 with session() as s:
                     if any(
                         (track := s.get(Track, track_id)) is None

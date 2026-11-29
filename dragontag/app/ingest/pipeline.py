@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import threading
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 import requests
@@ -1232,16 +1233,25 @@ _worker_thread: threading.Thread | None = None
 _worker_lock = threading.Lock()
 _worker_stop = threading.Event()
 _worker_wake = threading.Event()
+_group_publication_lock = threading.Lock()
+
+
+@contextmanager
+def group_enqueue_barrier():
+    """Keep the feeder from seeing a partially persisted album group."""
+    with _group_publication_lock:
+        yield
 
 
 def _next_queued_job_id() -> int | None:
-    with session() as s:
-        return s.exec(
-            select(Job.id)
-            .where(Job.kind == "ingest", Job.status == JobStatus.queued)
-            .order_by(Job.id)
-            .limit(1)
-        ).first()
+    with _group_publication_lock:
+        with session() as s:
+            return s.exec(
+                select(Job.id)
+                .where(Job.kind == "ingest", Job.status == JobStatus.queued)
+                .order_by(Job.id)
+                .limit(1)
+            ).first()
 
 
 def _worker_loop(stop: threading.Event, wake: threading.Event) -> None:

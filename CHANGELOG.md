@@ -15,6 +15,7 @@
 - The global progress indicator now appears only while work is running, always has a readable fallback label, and no longer overlaps the Settings save control.
 - Every review card now places a confirmed Delete action beside Apply; it removes the reviewed audio and matching lyric sidecar under the file lock while preserving a skipped job audit.
 - SQLModel timestamp columns explicitly use naive UTC types, keeping database initialization and persistence compatible with current SQLModel releases.
+- Bulk album re-tags publish all persisted siblings before the feeder can consume them; scans apply filename regexes to files only, and ReplayGain locks each resolved audio path once.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 

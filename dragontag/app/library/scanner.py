@@ -50,7 +50,7 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
             name for name in dirs
             if not is_path_excluded(
                 root_path / name,
-                cfg.scan_filter_patterns,
+                [],
                 cfg.scan_exclude_dirs,
                 cfg.scan_exclude_files,
             )

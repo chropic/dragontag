@@ -3,6 +3,7 @@ inflate the dashboard counters and produce spurious organizer errors.
 """
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlmodel import select
@@ -57,6 +58,29 @@ def test_scan_prunes_rows_for_deleted_files(folder):
     with session() as s:
         rows = s.exec(select(Track).where(Track.library_folder_id == fid)).all()
         assert [Path(r.path).name for r in rows] == ["keep.wav"]
+
+
+def test_filename_filter_does_not_prune_matching_directory(folder, monkeypatch):
+    fid, root = folder
+    path = root / "Live" / "track.wav"
+    _make_wav(path)
+    monkeypatch.setattr(
+        scanner,
+        "settings",
+        lambda: SimpleNamespace(
+            scan_filter_patterns=["^Live"],
+            scan_exclude_dirs=[],
+            scan_exclude_files=[],
+        ),
+    )
+    monkeypatch.setattr(
+        scanner, "read_existing", lambda p: {"title": Path(p).stem}
+    )
+
+    assert scan_folder(root, fid) == 1
+    with session() as s:
+        rows = s.exec(select(Track).where(Track.library_folder_id == fid)).all()
+    assert [row.path for row in rows] == [str(path)]
 
 
 @pytest.mark.parametrize("root_exists", [False, True])

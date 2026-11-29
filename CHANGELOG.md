@@ -8,10 +8,14 @@
 - Full re-tags preserve embedded lyrics, timing, and advisory when no replacement is found; helper fetches honor skip-if-embedded, and folder/selected re-tags recheck protected tracks under the path lock.
 - Backups are verified and atomically published under collision-safe names; restore rejects unsafe or duplicate archive members and coordinates with active requests, job admission, and scheduler work. Missed schedules are recorded as skipped instead of replayed; manual re-tag selections cannot run unattended.
 - Skip + Delete now requires a locked full-content duplicate check. Durable change and MusicBrainz contribution audit records survive ordinary cleanup.
-- Readiness checks SQLite and storage mounts; lifecycle, webhook, destination-path, settings, folder-dependency, and bounded-queue hardening improve local release safety.
+- Readiness checks SQLite and storage mounts; lifecycle, webhook, destination-path, settings, folder-dependency, and durable-queue hardening improve local release safety. Alembic now honors the documented `DRAGONTAG_CONFIG_PATH` database.
+- Library scans now fail closed on unavailable mounts, unreadable walks, empty results, and near-total disappearance instead of pruning indexed tracks. The ingest feeder now reads durable queued rows from SQLite, and selected re-tags run as cancellable tracked work.
+- Re-tag forms make the configured dry-run default explicit, individual review Apply no longer turns into a bulk action, and single-track lyrics fetches are tracked and recheck overwrite protection before writing. Library maintenance writes recheck protection under path locks; ReplayGain also skips protected tracks in nested disc folders.
+- Keyboard focus is visible, library editing uses a native modal dialog, upload selection is keyboard reachable, and navigation/recent-job layouts are more legible at narrow widths.
 - The global progress indicator now appears only while work is running, always has a readable fallback label, and no longer overlaps the Settings save control.
 - Every review card now places a confirmed Delete action beside Apply; it removes the reviewed audio and matching lyric sidecar under the file lock while preserving a skipped job audit.
 - SQLModel timestamp columns explicitly use naive UTC types, keeping database initialization and persistence compatible with current SQLModel releases.
+- Bulk album re-tags publish each directory in a single transaction; the feeder leaves pending work queued on shutdown. Scans apply filename regexes to files only and ignore special files. ReplayGain only passes locked, indexed audio files to its tools, and lyrics writes keep the index update under the same lock.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 

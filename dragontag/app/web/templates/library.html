@@ -72,12 +72,13 @@
     <form method="post" action="/library/bulk-retag" class="space-y-1"
           onsubmit="return confirm('Re-tag this library folder? Every file goes through identify → tag → move; uncertain matches go to review.');">
       <input type="hidden" name="folder_id" value="{{ active_id }}">
-      <div class="flex items-center gap-2 text-xs">
-        <label class="flex items-center gap-1" title="Applies to this run only — the global dry-run setting is unchanged.">
-          <input type="checkbox" name="dry_run"> Dry run (this run only)
-        </label>
-        {% if settings.dry_run %}<span class="text-[#f2e5b5]">global default: on</span>{% endif %}
-      </div>
+      <label class="block text-xs text-[#8a8a8a]" for="library-retag-mode">Run mode</label>
+      <select id="library-retag-mode" name="dry_run_mode"
+              class="w-full bg-black border border-[#2a2a2a] text-white px-2 py-1.5 text-xs">
+        <option value="default">Use default ({{ 'preview only' if settings.dry_run else 'write changes' }})</option>
+        <option value="preview">Preview only — do not write or move files</option>
+        <option value="write">Write tags and move files</option>
+      </select>
       <button class="px-3 py-1.5 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f] text-xs">[ retag ]</button>
     </form>
   </div>
@@ -129,7 +130,8 @@
 </div>
 
 {# Track table with checkboxes #}
-<form method="post" action="/library/retag-selected" id="retag-form">
+<form method="post" action="/library/retag-selected" id="retag-form"
+      onsubmit="return confirm('Re-tag the selected tracks? This may rewrite tags and move files.');">
 <input type="hidden" name="select_all_folder" id="select-all-folder" value="">
 <div class="relative border border-[#242424] bg-[#0a0a0a] pt-5 px-4 pb-4">
   <span class="dt-label">tracks</span>
@@ -137,13 +139,17 @@
     <label class="flex items-center gap-2 text-[#8a8a8a]">
       <input type="checkbox" id="select-all" onchange="toggleAll(this)"> select page
     </label>
-    <button type="button" onclick="selectAllFolder()"
+    <button type="button" id="select-all-folder-button" onclick="selectAllFolder()" aria-pressed="false"
             class="px-3 py-1 border border-[#2a2a2a] text-[#cfcfcf] hover:border-[#3a3a3a]">select all in folder</button>
     <button type="submit" class="px-3 py-1 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] hover:bg-[#0f140f]">re-tag selected</button>
-    <label class="flex items-center gap-2 text-[#8a8a8a]" title="Applies to this run only — the global dry-run setting is unchanged.">
-      <input type="checkbox" name="dry_run"> dry run (this run only)
-    </label>
-    {% if settings.dry_run %}<span class="text-[#f2e5b5]">global default: on</span>{% endif %}
+    <label class="text-[#8a8a8a]" for="selected-retag-mode">Run mode</label>
+    <select id="selected-retag-mode" name="dry_run_mode"
+            class="bg-black border border-[#2a2a2a] text-white px-2 py-1 text-xs">
+      <option value="default">Use default ({{ 'preview only' if settings.dry_run else 'write changes' }})</option>
+      <option value="preview">Preview only</option>
+      <option value="write">Write changes</option>
+    </select>
+    <span id="track-selection-count" role="status" aria-live="polite" class="text-[#8a8a8a]">0 selected</span>
   </div>
   <div id="library-tracks">
     {% include "_library_tracks.html" %}
@@ -162,17 +168,62 @@
 <script>
   function toggleAll(cb) {
     document.querySelectorAll('[name="track_ids"]').forEach(c => c.checked = cb.checked);
+    clearFolderSelection();
+    updateTrackSelectionCount();
+  }
+  function clearFolderSelection() {
+    document.getElementById('select-all-folder').value = '';
+    const button = document.getElementById('select-all-folder-button');
+    button.setAttribute('aria-pressed', 'false');
+    button.textContent = 'select all in folder';
   }
   function selectAllFolder() {
-    if (!confirm('Re-tag every track in this folder? This queues the full identify → tag → move pipeline for all tracks, not just the current page.')) return;
-    document.getElementById('select-all-folder').value = '{{ active_id or "all" }}';
-    document.getElementById('retag-form').submit();
+    const input = document.getElementById('select-all-folder');
+    const button = document.getElementById('select-all-folder-button');
+    const selected = input.value !== '';
+    input.value = selected ? '' : '{{ active_id or "all" }}';
+    button.setAttribute('aria-pressed', String(!selected));
+    button.textContent = selected ? 'select all in folder' : 'all in folder selected';
+    document.querySelectorAll('[name="track_ids"]').forEach(c => c.checked = false);
+    document.getElementById('select-all').checked = false;
+    updateTrackSelectionCount();
   }
+  function updateTrackSelectionCount() {
+    const all = document.getElementById('select-all-folder').value !== '';
+    const boxes = [...document.querySelectorAll('[name="track_ids"]')];
+    const count = boxes.filter(box => box.checked).length;
+    if (!all) {
+      document.getElementById('select-all').checked =
+        boxes.length > 0 && boxes.every(box => box.checked);
+    }
+    document.getElementById('track-selection-count').textContent =
+      all ? 'All tracks in folder selected' : count + ' selected';
+  }
+  document.addEventListener('change', event => {
+    if (event.target.matches('[name="track_ids"]')) {
+      clearFolderSelection();
+      updateTrackSelectionCount();
+    }
+  });
+  updateTrackSelectionCount();
 
-  // ── Keybindings: space selects the hovered row, enter opens its edit
-  // modal, r re-tags whatever is currently checked. ──
+  document.body.addEventListener('htmx:afterSwap', event => {
+    if (event.detail.target.id === 'library-tracks') updateTrackSelectionCount();
+    if (event.detail.target.id !== 'track-modal-root') return;
+    const dialog = document.getElementById('track-edit-dialog');
+    if (dialog && !dialog.open) {
+      dialog.showModal();
+      dialog.querySelector('input[name="title"]')?.focus();
+    }
+  });
+
+  // ── Keybindings work from a hovered or keyboard-focused track row. ──
   let dtFocusedRow = null;
   document.addEventListener('mouseover', (e) => {
+    const tr = e.target.closest('#library-tracks tbody tr');
+    if (tr) dtFocusedRow = tr;
+  });
+  document.addEventListener('focusin', (e) => {
     const tr = e.target.closest('#library-tracks tbody tr');
     if (tr) dtFocusedRow = tr;
   });

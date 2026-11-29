@@ -80,3 +80,24 @@ def test_backfills_only_empty_genres(folder, monkeypatch):
     assert read_genre(p_fallback) == ["Pop"]    # came from the release-group
     assert read_genre(p_nombid) == []           # skipped: no MB id
     assert out == {"processed": 3, "tagged": 2}
+
+
+def test_protection_added_during_lookup_prevents_genre_write(folder, monkeypatch):
+    fid, root = folder
+    path = root / "protected-during-lookup.wav"
+    _add_track(fid, path, mb_track_id="rec-rock")
+    with session() as s:
+        track_id = s.exec(select(Track).where(Track.path == str(path))).one().id
+
+    def protect_then_fetch(_recording_id):
+        with session() as s:
+            track = s.get(Track, track_id)
+            track.protected = True
+            s.add(track)
+            s.commit()
+        return {"tag-list": _REC_TAGS["rec-rock"]}
+
+    monkeypatch.setattr(mbq, "fetch_recording", protect_then_fetch)
+
+    assert fix_genres_for_folder(fid) == {"processed": 1, "tagged": 0}
+    assert read_genre(path) == []

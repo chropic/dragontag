@@ -134,7 +134,7 @@ def test_pipeline_routes_unresolved_destination_to_review(tmp_path, monkeypatch)
         ),
     )
     from dragontag.app.tagging import lyrics_fetcher
-    monkeypatch.setattr(lyrics_fetcher, "fetch", lambda **kw: None)
+    monkeypatch.setattr(lyrics_fetcher, "fetch_result", lambda **kw: None)
 
     def boom(tags, ext, **kw):
         raise DestinationUnresolved(tmp_path, "A")

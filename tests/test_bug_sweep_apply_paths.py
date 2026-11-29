@@ -90,6 +90,8 @@ def test_review_apply_fills_mandatory_fields(client, tmp_path, monkeypatch):
         mbq, "assemble_tags",
         lambda *, release_id, recording_id: TrackTags(title="T", track_total=12),
     )
+    from dragontag.app.tagging import coverart
+    monkeypatch.setattr(coverart, "fetch_for_release", lambda _release_id: None)
     captured: dict = {}
 
     def fake_commit(s, job, src_path, tags, *, score):
@@ -116,6 +118,8 @@ def test_review_apply_override_beats_inference(client, tmp_path, monkeypatch):
         mbq, "assemble_tags",
         lambda *, release_id, recording_id: TrackTags(title="T", track_total=12),
     )
+    from dragontag.app.tagging import coverart
+    monkeypatch.setattr(coverart, "fetch_for_release", lambda _release_id: None)
     captured: dict = {}
     monkeypatch.setattr(
         pipeline, "_commit_tag_path",

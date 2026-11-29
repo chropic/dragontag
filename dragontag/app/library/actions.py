@@ -38,88 +38,121 @@ from .paths import (
 log = logging.getLogger(__name__)
 
 
+def _track_mutation_blocked(track_id: int, path: Path) -> str | None:
+    """Call under path_lock to recheck protection and location before a write."""
+    with session() as s:
+        track = s.get(Track, track_id)
+        if not track:
+            return "track_missing"
+        if track.path != str(path):
+            return "track_changed"
+        if track.protected:
+            return "protected"
+        if not path.is_file():
+            return "file_missing"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Fetch lyrics / covers (shared by the route layer and the scheduler)
 # ---------------------------------------------------------------------------
 
 
-def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
-    """Fetch and embed lyrics for all tracks in a folder without re-tagging.
-
-    ``ctx`` is an optional ``tasks.TaskCtx`` for progress reporting.
-    """
+def fetch_lyrics_for_track(track_id: int, ctx=None) -> str:
+    """Fetch lyrics without holding the path lock during provider requests."""
     from ..tagging import lyrics_fetcher
     from ..tagging.advisory import is_explicit
     from ..tagging.partial import read_lyrics_bundle, write_lyrics
     from ..config import settings
-    cfg = settings()
 
+    cfg = settings()
     with session() as s:
-        tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+        track = s.get(Track, track_id)
+        if not track:
+            return "track_missing"
+        path_str = track.path
+        artist, title, album, duration = (
+            track.artist, track.title, track.album, track.duration
+        )
+
+    path = Path(path_str)
+    if ctx:
+        ctx.check_cancelled()
+    with filelock.path_lock(path):
+        blocked = _track_mutation_blocked(track_id, path)
+        if blocked:
+            return blocked
+        if cfg.lyrics_skip_existing:
+            current_lyrics, current_ttml = read_lyrics_bundle(path)
+            if current_lyrics or current_ttml:
+                return "already_present"
+
+    if ctx:
+        ctx.check_cancelled()
+    fetched = lyrics_fetcher.fetch_result(
+        artist=artist, title=title, album=album, duration=duration
+    )
+    if ctx:
+        ctx.check_cancelled()
+    if not fetched:
+        return "not_found"
+
+    advisory = 1 if is_explicit(fetched.text) else 0
+    with filelock.path_lock(path):
+        blocked = _track_mutation_blocked(track_id, path)
+        if blocked:
+            return blocked
+        if cfg.lyrics_skip_existing:
+            current_lyrics, current_ttml = read_lyrics_bundle(path)
+            if current_lyrics or current_ttml:
+                return "already_present"
+        write_lyrics(path, fetched.text, advisory, fetched.ttml)
+
+        # Keep the disk write and cache update ordered with other tag edits.
+        try:
+            with session() as s:
+                track = s.get(Track, track_id)
+                if track and track.path == path_str:
+                    track.has_lyrics = True
+                    track.advisory = advisory
+                    s.add(track)
+                    s.commit()
+        except Exception:
+            log.exception("fetch-lyrics: DB sync failed for %s (lyrics already written)", path)
+    return "fetched"
+
+
+def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
+    """Fetch and embed lyrics for all tracks in a folder without re-tagging."""
+    with session() as s:
+        tracks = s.exec(select(Track).where(
+            Track.library_folder_id == folder_id,
+        )).all()
     items = [
-        (t.id, t.title, t.artist, t.album, t.duration, Path(t.path))
-        for t in tracks if not t.protected and Path(t.path).exists()
+        t.id for t in tracks
+        if not t.protected and Path(t.path).is_file()
     ]
     if ctx:
         ctx.progress(0, len(items))
 
     fetched_count = 0
     skipped_existing = 0
-    for i, (track_id, title, artist, album, duration, p) in enumerate(items, start=1):
+    for i, track_id in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
         try:
-            already_present = False
-            if cfg.lyrics_skip_existing:
-                with filelock.path_lock(p):
-                    current_lyrics, current_ttml = read_lyrics_bundle(p)
-                already_present = bool(current_lyrics or current_ttml)
-                if already_present:
-                    skipped_existing += 1
-                    if ctx:
-                        ctx.log(f"Skipped {p.name} — lyrics already embedded")
-
-            fetched = None if already_present else lyrics_fetcher.fetch_result(
-                artist=artist, title=title, album=album, duration=duration
-            )
-            if fetched:
-                advisory = 1 if is_explicit(fetched.text) else 0
-                # path_lock: in-place mutator — serialize against the ingest
-                # worker / organizer / revert on the same physical file.
-                written = False
-                with filelock.path_lock(p):
-                    if cfg.lyrics_skip_existing:
-                        current_lyrics, current_ttml = read_lyrics_bundle(p)
-                        if current_lyrics or current_ttml:
-                            skipped_existing += 1
-                        else:
-                            write_lyrics(p, fetched.text, advisory, fetched.ttml)
-                            written = True
-                    else:
-                        write_lyrics(p, fetched.text, advisory, fetched.ttml)
-                        written = True
-                if written:
-                    fetched_count += 1
-                # Keep the DB in sync so the dashboard counters update without
-                # requiring a full re-scan. The lyrics are already on disk, so a
-                # DB failure here is a recoverable cache miss (a re-scan rebuilds
-                # has_lyrics/advisory) — log it explicitly instead of letting it
-                # look like the embed itself failed.
-                if written:
-                    try:
-                        with session() as s2:
-                            t = s2.get(Track, track_id)
-                            if t:
-                                t.has_lyrics = True
-                                t.advisory = advisory
-                                s2.add(t)
-                                s2.commit()
-                    except Exception:
-                        log.exception(
-                            "fetch-lyrics: DB sync failed for %s (lyrics already written)", p
-                        )
+            status = fetch_lyrics_for_track(track_id, ctx=ctx)
+            if status == "fetched":
+                fetched_count += 1
+            elif status == "already_present":
+                skipped_existing += 1
+                if ctx:
+                    ctx.log("Skipped track — lyrics already embedded")
+            elif status in {"protected", "track_changed"}:
+                if ctx:
+                    ctx.log(f"Skipped track — {status.replace('_', ' ')}")
         except Exception:
-            log.exception("fetch-lyrics: failed for %s", p)
+            log.exception("fetch-lyrics: failed for track %s", track_id)
         if ctx:
             ctx.progress(i, len(items))
     if ctx:
@@ -147,26 +180,29 @@ def fetch_covers_for_folder(folder_id: int, ctx=None) -> dict:
             Track.mb_album_id.is_not(None),
         )).all()
     items = [
-        (Path(t.path), t.mb_album_id)
+        (t.id, Path(t.path), t.mb_album_id)
         for t in tracks if not t.protected and Path(t.path).exists()
     ]
     if ctx:
         ctx.progress(0, len(items))
 
     fetched_count = 0
-    for i, (p, mb_album_id) in enumerate(items, start=1):
+    for i, (track_id, p, mb_album_id) in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
         try:
             cover = fetch_for_release(mb_album_id)
             if cover:
                 with filelock.path_lock(p):
+                    if _track_mutation_blocked(track_id, p):
+                        continue
                     write_cover(p, cover.data, cover.mime)
-                write_cover_jpg(
-                    p.parent, cover.data,
-                    min_overwrite_pixels=settings().cover_min_overwrite_pixels,
-                    new_width=cover.width,
-                )
+                    with filelock.path_lock(p.parent / "cover.jpg"):
+                        write_cover_jpg(
+                            p.parent, cover.data,
+                            min_overwrite_pixels=settings().cover_min_overwrite_pixels,
+                            new_width=cover.width,
+                        )
                 fetched_count += 1
         except Exception:
             log.exception("fetch-covers: failed for %s", p)
@@ -209,12 +245,21 @@ def extract_embedded_covers(folder_id: int, ctx=None) -> dict:
             skipped += 1
             continue
         try:
-            data, ext = _read_embedded_picture(p)
-            if not data:
-                continue
-            out = parent / f"cover.{ext}"
-            out.write_bytes(data)
-            written += 1
+            with filelock.path_lock(p):
+                if _track_mutation_blocked(t.id, p):
+                    seen_dirs.discard(parent)
+                    continue
+                with filelock.path_lock(parent / "cover.jpg"):
+                    target = parent / "cover.jpg"
+                    if target.exists() or (parent / "cover.png").exists():
+                        skipped += 1
+                        continue
+                    data, ext = _read_embedded_picture(p)
+                    if not data:
+                        continue
+                    out = parent / f"cover.{ext}"
+                    out.write_bytes(data)
+                    written += 1
         except Exception as e:
             errors += 1
             log.debug("extract cover %s: %s", p, e)
@@ -309,6 +354,8 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
     Running per album directory (rather than one process over the whole
     library) keeps album-gain semantics identical while giving real progress.
     """
+    from ..ingest.pipeline import is_track_protected
+
     tool = _find_replaygain_tool()
     if not tool:
         if ctx:
@@ -323,15 +370,21 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
             return {"ok": False, "reason": "Folder not found"}
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
 
-    album_dirs: dict[Path, list[Path]] = {}
+    album_dirs: dict[Path, list[tuple[int, Path, bool]]] = {}
+    rsgain = "rsgain" in Path(tool).name.lower()
+    protected_dirs = {
+        parent for track in tracks if track.protected for parent in Path(track.path).parents
+    } if rsgain else set()
     for t in tracks:
         p = Path(t.path)
-        if not t.protected and p.exists():
-            album_dirs.setdefault(p.parent, []).append(p)
+        if p.is_file():
+            item = (t.id, p, t.protected)
+            album_dirs.setdefault(p.parent, []).append(item)
     if not album_dirs:
         return {"ok": True, "albums": 0, "failed": 0}
 
     failed = 0
+    skipped_protected = 0
     dirs = sorted(album_dirs)
     if ctx:
         ctx.progress(0, len(dirs))
@@ -339,12 +392,29 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
         if ctx:
             ctx.check_cancelled()
             ctx.progress(i, len(dirs), item=d.name)
+        files = album_dirs[d]
+        if d in protected_dirs or any(protected for _, _, protected in files):
+            skipped_protected += 1
+            if ctx:
+                ctx.log(f"{d.name}: skipped because it contains a protected track")
+            continue
         try:
-            if "rsgain" in tool:
-                cmd = [tool, "easy", str(d)]
-            else:
-                cmd = [tool, "-a", "-k", *(str(f) for f in album_dirs[d])]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60 * 10)
+            with filelock.paths_lock(path for _, path, _ in files) as lock_paths:
+                with session() as s:
+                    if any(
+                        (track := s.get(Track, track_id)) is None
+                        or track.path != str(path)
+                        or track.protected
+                        for track_id, path, _ in files
+                    ) or any(is_track_protected(s, path) for path in lock_paths):
+                        skipped_protected += 1
+                        if ctx:
+                            ctx.log(f"{d.name}: skipped because a track became protected or moved")
+                        continue
+                # Easy mode recurses into files we did not check or lock.
+                options = ["custom", "-a", "-s", "i", "-c", "p"] if rsgain else ["-a", "-k"]
+                cmd = [tool, *options, *(str(path) for path in lock_paths)]
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60 * 10)
             if r.returncode != 0:
                 failed += 1
                 if ctx:
@@ -354,8 +424,16 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
             if ctx:
                 ctx.log(f"{d.name}: {e}")
     if ctx:
-        ctx.log(f"ReplayGain done for {len(dirs) - failed}/{len(dirs)} album folder(s)")
-    return {"ok": failed == 0, "albums": len(dirs), "failed": failed}
+        ctx.log(
+            f"ReplayGain done for {len(dirs) - failed - skipped_protected}/{len(dirs)} album folder(s)"
+            + (f"; skipped {skipped_protected} protected album(s)" if skipped_protected else "")
+        )
+    return {
+        "ok": failed == 0,
+        "albums": len(dirs),
+        "failed": failed,
+        "skipped_protected": skipped_protected,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -514,7 +592,8 @@ def tag_advisories_for_folder(folder_id: int, ctx=None) -> dict:
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
     items = [
-        (t.id, Path(t.path)) for t in tracks if not t.protected and Path(t.path).exists()
+        (t.id, Path(t.path))
+        for t in tracks if not t.protected and Path(t.path).exists()
     ]
     if ctx:
         ctx.progress(0, len(items))
@@ -529,6 +608,8 @@ def tag_advisories_for_folder(folder_id: int, ctx=None) -> dict:
             # derived from the lyrics read moments earlier, so nothing may
             # rewrite the file in between.
             with filelock.path_lock(p):
+                if _track_mutation_blocked(track_id, p):
+                    continue
                 lyrics = read_lyrics(p)
                 if not lyrics:
                     continue
@@ -542,7 +623,7 @@ def tag_advisories_for_folder(folder_id: int, ctx=None) -> dict:
             try:
                 with session() as s2:
                     t = s2.get(Track, track_id)
-                    if t:
+                    if t and t.path == str(p):
                         t.advisory = advisory
                         t.has_lyrics = True
                         s2.add(t)
@@ -578,7 +659,7 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
     items = [
-        (t.mb_track_id, t.mb_release_group_id, Path(t.path))
+        (t.id, t.mb_track_id, t.mb_release_group_id, Path(t.path))
         for t in tracks
         if not t.protected
         and (t.mb_track_id or t.mb_release_group_id)
@@ -590,14 +671,17 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
     filled = 0
     had_genre = 0
     no_data = 0
-    for i, (mb_track_id, mb_rg_id, p) in enumerate(items, start=1):
+    for i, (track_id, mb_track_id, mb_rg_id, p) in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
             ctx.progress(i, len(items), item=p.name)
         try:
-            if read_genre(p):
-                had_genre += 1
-                continue
+            with filelock.path_lock(p):
+                if _track_mutation_blocked(track_id, p):
+                    continue
+                if read_genre(p):
+                    had_genre += 1
+                    continue
             # The network fetch happens outside the file lock (like fetch_covers):
             # the derived genres depend only on MusicBrainz, not on file state, so
             # there is no read-then-write pair to protect until the actual save.
@@ -618,6 +702,11 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
                 no_data += 1
                 continue
             with filelock.path_lock(p):
+                if _track_mutation_blocked(track_id, p):
+                    continue
+                if read_genre(p):
+                    had_genre += 1
+                    continue
                 write_genre(p, genres)
             filled += 1
         except Exception:
@@ -1051,6 +1140,12 @@ def _merge_twin_folder(
                 try:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     with filelock.path_lock(src):
+                        blocked = _track_mutation_blocked(t.id, src) if t is not None else None
+                        if blocked in {"protected", "track_changed"}:
+                            if blocked == "protected":
+                                counts["skipped_protected"] += 1
+                            ctx and ctx.log(f"cleanup: skip {blocked.replace('_', ' ')} track {src}")
+                            continue
                         res = _safe_move(src, dest, overwrite=False)
                         if res.conflict:
                             counts["conflicts"] += 1

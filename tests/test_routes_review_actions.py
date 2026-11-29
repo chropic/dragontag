@@ -113,6 +113,8 @@ def stub_commit(monkeypatch):
         s.commit()
 
     monkeypatch.setattr(pipeline_mod, "_commit_tag_path", fake_commit)
+    from dragontag.app.tagging import coverart
+    monkeypatch.setattr(coverart, "fetch_for_release", lambda _release_id: None)
     return captured
 
 
@@ -227,9 +229,12 @@ def test_manual_apply_extra_fields_land_on_tags(client, stub_commit):
 # ---- Round 3: bulk apply with per-job manual fields ----
 
 
-def test_bulk_apply_enqueues_manual_steps(client, stub_commit):
+def test_bulk_apply_enqueues_manual_steps(client, stub_commit, monkeypatch):
     """When a selected card carries `manual_{id}_title` + `manual_{id}_artist`,
     the bulk-apply route builds a manual step for it (not an MB pick)."""
+    from dragontag.app import main as main_mod
+
+    monkeypatch.setattr(main_mod.tasks, "run_chain", lambda *_args: 123)
     jid1 = _review_job()
     jid2 = _review_job()
     r = client.post(

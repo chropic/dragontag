@@ -125,7 +125,7 @@ def _stubbed_mb(monkeypatch):
     monkeypatch.setattr(pipeline, "find_library_duplicate_paths", lambda *a, **kw: [])
     monkeypatch.setattr(pipeline, "fetch_for_release", lambda _rid: None)
     from dragontag.app.tagging import lyrics_fetcher
-    monkeypatch.setattr(lyrics_fetcher, "fetch", lambda **kw: None)
+    monkeypatch.setattr(lyrics_fetcher, "fetch_result", lambda **kw: None)
     return tags_by_file
 
 

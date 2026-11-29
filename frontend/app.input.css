@@ -90,6 +90,19 @@
 
 @keyframes dt-blink { 0%, 48% { opacity: 1; } 49%, 100% { opacity: 0; } }
 
+/* Keep keyboard location visible even where a utility resets the outline. */
+:focus-visible {
+  outline: 2px solid #c7f0c7 !important;
+  outline-offset: 2px !important;
+}
+
+/* Keep a closed native dialog hidden; only enable its flex layout when open. */
+#track-edit-dialog[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* On narrow screens, wide data tables scroll inside themselves instead of
    stretching the page (which made the whole body horizontally scrollable). */
 @media (max-width: 640px) {

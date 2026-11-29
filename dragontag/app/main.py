@@ -341,8 +341,8 @@ def _startup() -> None:
     removed = cleanup_orphaned_temp_files(env().library_path)
     if removed:
         log.warning("swept %d orphaned .dgtag-* temp file(s) from library", removed)
-    pipeline.start_worker()
     pipeline.resubmit_pending()   # finish anything that was mid-flight at last shutdown
+    pipeline.start_worker()
     if settings().watcher_enabled:
         watcher.start()
     scheduler.start()
@@ -356,8 +356,8 @@ async def _lifespan(_app: FastAPI):
     finally:
         scheduler.stop()
         watcher.stop()
-        pipeline.stop_worker()
         tasks.stop_all()
+        pipeline.stop_worker()
 
 
 app.router.lifespan_context = _lifespan
@@ -587,6 +587,7 @@ def dashboard(request: Request, _: None = Depends(require_auth), page: int = 1):
         "total_albums": total_albums,
         "total_artists": total_artists,
         "stats": stats,
+        "dry_run_default": settings().dry_run,
         "active_page": "dashboard",
     })
 
@@ -2061,7 +2062,7 @@ def resolve_conflict(
     action: str = Form(...),  # "replace" | "rename" | "skip" | "skip_delete"
 ):
     """Handle a destination-exists conflict per user choice."""
-    from .library.filelock import path_lock
+    from .library.filelock import path_lock, paths_lock
 
     allowed_actions = {"replace", "rename", "skip", "skip_delete"}
     if action not in allowed_actions:
@@ -2118,8 +2119,7 @@ def resolve_conflict(
             try:
                 # Lock in stable order so simultaneous conflict forms cannot
                 # race comparison/deletion or deadlock each other.
-                first, second = sorted((src, dest), key=lambda p: str(p))
-                with path_lock(first), path_lock(second):
+                with paths_lock((src, dest)):
                     duplicate, reason = _verified_duplicate(src, dest)
                     if not duplicate:
                         job.log = append_job_log(job.log, f"Skip + Delete refused: {reason}\n")
@@ -2711,6 +2711,7 @@ def library_bulk_retag(
     _: None = Depends(require_auth),
     source_path: str = Form(""),
     folder_id: str = Form(""),
+    dry_run_mode: str | None = Form(None),
     dry_run: str | None = Form(None),
 ):
     """THE re-tag entry point: every file goes through the one tagging pass
@@ -2735,9 +2736,10 @@ def library_bulk_retag(
     src = Path(sp)
     if not src.exists() or not src.is_dir():
         return _toast(f"Not a directory: {src}", "error")
-    # Per-request dry-run only — the checkbox never mutates the global setting.
-    # An unchecked box submits nothing, which means an explicit "not dry run".
-    use_dry_run = bool(dry_run)
+    try:
+        use_dry_run = _dry_run_override(dry_run_mode, dry_run)
+    except ValueError as exc:
+        return _toast(str(exc), "error")
 
     def _run(ctx) -> str:
         count = enqueue_folder(src, dry_run=use_dry_run, ctx=ctx)
@@ -2758,6 +2760,7 @@ def library_retag_selected(
     request: Request,
     _: None = Depends(require_auth),
     track_ids: list[int] = Form(default=[]),
+    dry_run_mode: str | None = Form(None),
     dry_run: str | None = Form(None),
     select_all_folder: str = Form(default=""),
 ):
@@ -2766,46 +2769,77 @@ def library_retag_selected(
     When ``select_all_folder`` is set the entire folder is enqueued,
     bypassing the per-page checkbox selection.
     """
-    with session() as s:
+    try:
+        use_dry_run = _dry_run_override(dry_run_mode, dry_run)
+    except ValueError as exc:
+        return _toast(str(exc), "error")
+    if not track_ids and not select_all_folder:
+        return _toast_response("/library", "Select at least one track.", "error")
+
+    def _run(ctx) -> str:
         if select_all_folder.strip().isdigit():
-            fid = int(select_all_folder)
-            all_tracks = s.exec(select(Track).where(Track.library_folder_id == fid)).all()
-            ids_to_process = [t.id for t in all_tracks]
+            stmt = select(Track.id).where(
+                Track.library_folder_id == int(select_all_folder)
+            )
+            with session() as s:
+                ids_to_process = s.exec(stmt).all()
         elif select_all_folder == "all":
-            # "Select all in folder" was clicked while viewing all folders.
-            ids_to_process = [t.id for t in s.exec(select(Track)).all()]
+            with session() as s:
+                ids_to_process = s.exec(select(Track.id)).all()
         else:
             ids_to_process = track_ids
 
-    from .library.filelock import path_lock
-    queued = 0
-    for tid in ids_to_process:
-        with session() as s:
-            track = s.get(Track, tid)
-            if not track:
-                continue
-            path_str = track.path
-            p = Path(path_str)
-        with path_lock(p):
+        from .library.filelock import path_lock
+
+        queued = 0
+        for tid in ids_to_process:
+            ctx.check_cancelled()
             with session() as s:
                 track = s.get(Track, tid)
-                if not track or track.protected or track.path != path_str:
+                if not track:
                     continue
-                p = Path(track.path)
-                if not p.exists():
-                    continue
-                # Per-request dry-run only; never mutates global settings.
-                # Explicit re-tagging requeues needs_review jobs instead of
-                # counting a dedup hit that the worker will refuse to process.
+                path_str = track.path
+            path = Path(path_str)
+            with path_lock(path):
+                with session() as s:
+                    track = s.get(Track, tid)
+                    if not track or track.protected or track.path != path_str:
+                        continue
+                    if not path.exists():
+                        continue
                 job = pipeline.enqueue(
-                    p,
-                    dry_run=bool(dry_run),
+                    path,
+                    dry_run=use_dry_run,
                     requeue_reviews=True,
                     manual_selection=True,
                 )
-                pipeline.submit(job.id)
-                queued += 1
-    return _toast_response("/library", f"Queued {queued} track(s) for re-tagging.")
+            pipeline.submit(job.id)
+            queued += 1
+            ctx.progress(queued, len(ids_to_process), item=path.name)
+        return f"{queued} track(s) queued for re-tagging"
+
+    job_id = tasks.run_task("retag", "Re-tag selected tracks", _run)
+    return _toast_response(
+        "/library", "Selected tracks queued for re-tagging.", job_id=job_id
+    )
+
+
+def _dry_run_override(mode: str | None, legacy: str | None) -> bool | None:
+    """Map the explicit run-mode control; omitted legacy forms inherit default."""
+    choices = {"default": None, "preview": True, "write": False}
+    if mode is not None:
+        try:
+            return choices[mode.strip().lower()]
+        except KeyError as exc:
+            raise ValueError("Choose Use default, Preview only, or Write changes.") from exc
+    if legacy is None:
+        return None
+    value = legacy.strip().lower()
+    if value in {"on", "true", "1", "preview"}:
+        return True
+    if value in {"off", "false", "0", "write"}:
+        return False
+    raise ValueError("Choose Use default, Preview only, or Write changes.")
 
 
 @app.post("/library/tracks/{track_id}/delete")
@@ -3170,63 +3204,25 @@ def library_track_fetch_lyrics(
     Library (the Completions page's per-row button) return to themselves;
     only local paths are honored.
     """
-    from .tagging import lyrics_fetcher
-    from .tagging.advisory import is_explicit
-    from .tagging.partial import read_lyrics_bundle, write_lyrics
-    from .library.filelock import path_lock
-    from .config import settings as user_settings
-
     with session() as s:
         track = s.get(Track, track_id)
         if not track:
             raise HTTPException(404)
-        p = Path(track.path)
         folder_id = track.library_folder_id
-        title, artist, album, duration = (
-            track.title, track.artist, track.album, track.duration
-        )
+        filename = Path(track.path).name
 
     back = next if next.startswith("/") and not next.startswith("//") else ""
-    if not p.exists():
-        return _toast_response(back or "/library", f"{p.name}: file not found on disk.", "error")
-    cfg = user_settings()
-    if cfg.lyrics_skip_existing:
-        with path_lock(p):
-            current_lyrics, current_ttml = read_lyrics_bundle(p)
-        if current_lyrics or current_ttml:
-            return _toast_response(
-                back or f"/library?folder_id={folder_id or ''}",
-                f"Lyrics already embedded in {p.name}; left unchanged.",
-            )
-    fetched = lyrics_fetcher.fetch_result(
-        artist=artist, title=title, album=album, duration=duration
+    from .library.actions import fetch_lyrics_for_track
+
+    job_id = tasks.run_task(
+        "fetch_lyrics",
+        f"Fetch lyrics ({filename})",
+        lambda ctx: fetch_lyrics_for_track(track_id, ctx=ctx),
     )
-    if not fetched:
-        return _toast_response(
-            back or f"/library?folder_id={folder_id or ''}",
-            "No lyrics found from the configured providers.",
-            "error",
-        )
-    advisory = 1 if is_explicit(fetched.text) else 0
-    with path_lock(p):
-        if cfg.lyrics_skip_existing:
-            current_lyrics, current_ttml = read_lyrics_bundle(p)
-            if current_lyrics or current_ttml:
-                return _toast_response(
-                    back or f"/library?folder_id={folder_id or ''}",
-                    f"Lyrics were embedded in {p.name} during lookup; left unchanged.",
-                )
-        write_lyrics(p, fetched.text, advisory, fetched.ttml)
-    with session() as s:
-        track = s.get(Track, track_id)
-        if track:
-            track.has_lyrics = True
-            track.advisory = advisory
-            s.add(track)
-            s.commit()
     return _toast_response(
         back or f"/library?folder_id={folder_id or ''}",
-        f"Lyrics fetched from {fetched.provider} ({fetched.sync_level}) for {p.name}.",
+        f"Lyrics fetch started for {filename} — track it on the Jobs page.",
+        job_id=job_id,
     )
 
 

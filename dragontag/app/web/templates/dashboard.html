@@ -54,13 +54,17 @@
           <p class="text-[11px] text-[#6a6a6a] mb-2">drop individual files</p>
           <form id="upload-form" action="/upload" method="post" enctype="multipart/form-data"
                 hx-post="/upload" hx-encoding="multipart/form-data" hx-swap="none" class="space-y-2">
-            <div id="upload-zone"
-                 class="border border-dashed border-[#3a4a3a] bg-[#070907] p-5 text-center transition-colors cursor-pointer"
-                 onclick="document.getElementById('file-input').click()">
-              <div class="text-xl text-[#c7f0c7] mb-1.5" style="text-shadow:0 0 12px rgba(199,240,199,.4)">&#9660;</div>
-              <p class="text-xs text-[#cfcfcf]">drop audio files here</p>
-              <p class="text-[11px] text-[#6a6a6a] mt-1.5 tracking-wider">FLAC &middot; MP3 &middot; WAV &middot; M4A</p>
-              <input id="file-input" type="file" name="files" multiple class="hidden" onchange="this.closest('form').requestSubmit()" />
+            <div id="upload-zone" class="border border-dashed border-[#3a4a3a] bg-[#070907] transition-colors">
+              <button type="button" onclick="document.getElementById('file-input').click()"
+                      aria-describedby="upload-file-types"
+                      class="w-full p-5 text-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c7f0c7]">
+                <span class="block text-xl text-[#c7f0c7] mb-1.5" style="text-shadow:0 0 12px rgba(199,240,199,.4)">&#9660;</span>
+                <span class="block text-xs text-[#cfcfcf]">choose audio files or drop them here</span>
+                <span id="upload-file-types" class="block text-[11px] text-[#8a8a8a] mt-1.5 tracking-wider">FLAC &middot; MP3 &middot; WAV &middot; M4A</span>
+              </button>
+              <input id="file-input" type="file" name="files" multiple class="hidden"
+                     aria-label="Choose audio files to upload"
+                     onchange="this.closest('form').requestSubmit()" />
             </div>
             <button class="w-full px-4 py-2 border border-[#335533] bg-[#0c0e0c] text-[#c7f0c7] text-xs hover:bg-[#0f140f]">[ upload &amp; queue ]</button>
           </form>
@@ -76,8 +80,15 @@
               <input id="source-path-input" type="text" name="source_path" placeholder="/music/incoming"
                      class="flex-1 bg-transparent border-0 p-0 text-xs font-mono text-white placeholder-[#3a3a3a] focus:outline-none" style="box-shadow:none" />
               <button type="button" onclick="document.getElementById('source-path-input').value=''"
-                      class="text-[#5a5a5a] hover:text-white" title="Clear folder path">&times;</button>
+                       class="text-[#5a5a5a] hover:text-white" title="Clear folder path">&times;</button>
             </div>
+            <label class="block text-xs text-[#8a8a8a]" for="dashboard-retag-mode">Run mode</label>
+            <select id="dashboard-retag-mode" name="dry_run_mode"
+                    class="w-full bg-black border border-[#2a2a2a] text-white px-2 py-1.5 text-xs">
+              <option value="default">Use default ({{ 'preview only' if dry_run_default else 'write changes' }})</option>
+              <option value="preview">Preview only — do not write or move files</option>
+              <option value="write">Write tags and move files</option>
+            </select>
             <button class="w-full px-4 py-2 border border-[#2a2a2a] bg-[#0c0c0c] text-[#cfcfcf] text-xs hover:border-[#3a3a3a]">[ full library re-tag ]</button>
           </form>
         </div>
@@ -124,13 +135,13 @@
     <span class="dt-label">recent jobs</span>
     <span class="dt-label-r">{{ total_jobs }} total &middot; <a href="/queue" class="text-[#cfcfcf] hover:text-white">[j] open</a></span>
     {% if jobs %}
-    <div class="grid grid-cols-[1fr_120px_120px] gap-3 text-[10px] uppercase tracking-widest text-[#5a5a5a] pb-2 border-b border-[#1f1f1f]">
-      <span>file</span><span>status</span><span class="text-right">updated</span>
+    <div class="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_100px_120px] gap-3 text-[10px] uppercase tracking-widest text-[#5a5a5a] pb-2 border-b border-[#1f1f1f]">
+      <span>file</span><span>status</span><span class="hidden sm:block text-right">updated</span>
     </div>
     <ul class="text-xs">
       {% for j in jobs %}
-      <li class="grid grid-cols-[1fr_120px_120px] gap-3 items-center py-1.5 border-b border-[#141414] last:border-0">
-        <a class="text-[#cfcfcf] hover:text-white hover:underline truncate" href="/jobs/{{ j.id }}">{{ j.original_name }}</a>
+      <li class="grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_100px_120px] gap-3 items-center py-1.5 border-b border-[#141414] last:border-0">
+        <a class="min-w-0 text-[#cfcfcf] hover:text-white hover:underline truncate" href="/jobs/{{ j.id }}">{{ j.original_name }}</a>
         <span class="
           {% if j.status.value == 'done' %}text-[#c7f0c7]
           {% elif j.status.value == 'error' %}text-[#ffb4b4]
@@ -143,7 +154,7 @@
           {%- elif j.status.value == 'skipped' %}&middot; skipped
           {%- else %}&#9727; {{ j.status.value }}{% endif -%}
         </span>
-        <span class="text-[#5a5a5a] text-right whitespace-nowrap">{{ format_local(j.updated_at) }}</span>
+        <span class="hidden sm:block text-[#8a8a8a] text-right whitespace-nowrap">{{ format_local(j.updated_at) }}</span>
       </li>
       {% endfor %}
     </ul>

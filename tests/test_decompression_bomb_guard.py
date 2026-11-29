@@ -42,13 +42,13 @@ def test_cap_cover_skips_decode_for_oversized_declared_dimensions(monkeypatch):
 
 
 def test_pick_and_download_skips_candidate_with_oversized_declared_dimensions(monkeypatch):
-    import dragontag.app.net as net
-
     class _Resp:
         status_code = 200
         headers: dict = {}
 
-    monkeypatch.setattr(net, "fetch_bytes", lambda *a, **kw: (_Resp(), b"fake-bytes"))
+    monkeypatch.setattr(
+        coverart, "fetch_bytes", lambda *a, **kw: (_Resp(), b"fake-bytes")
+    )
     monkeypatch.setattr("PIL.Image.open", lambda *_a, **_kw: _FakeHugeImage())
 
     art = coverart._pick_and_download([{"image": "http://x/cover.png"}])

@@ -44,6 +44,12 @@ root when applied. Its own quarantine must remain excluded from walks and
 scans. Protected tracks are not moved. See `test_cleanup_library.py` and
 `test_cleanup_artist_twins.py`.
 
+**A library scan must prove the mount is readable before pruning rows.**
+Unavailable roots and traversal errors fail the scan; an empty scan with indexed
+tracks or a suspicious near-total disappearance leaves those rows and job links
+untouched. Intentional library emptying must use explicit library management.
+See `test_scanner_prune.py`.
+
 ## Tags and identification
 
 **One conceptual schema spans every supported format.** `tagging/schema.py`
@@ -95,6 +101,13 @@ re-tagging a file already in review use the established `requeue_reviews`
 behavior rather than creating a second active job. Use
 `models.ACTIVE_JOB_STATUSES` for running-work guards and the model enums for
 state/reason values. See `test_pipeline_guard.py`.
+
+Committed ingest rows are the durable work queue; `pipeline.submit` only wakes
+the single feeder. Bulk re-tags commit each source directory as one transaction
+so release election cannot see a partially queued album. Recover interrupted
+automatic work before starting the feeder, and
+never resume `manual_selection` rows unattended after restart. See
+`test_ingest_feeder.py`.
 
 **Do not hold SQLite write transactions across network calls.** Commit any
 clue/log state before MusicBrainz, AcoustID, artwork, lyrics, or webhook work.

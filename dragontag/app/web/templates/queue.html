@@ -874,34 +874,6 @@ dtKeys.register('x', () => {
   });
   document.body.addEventListener('htmx:afterSwap', syncSelectAll);
 
-  // ── Individual Apply folds into an active multi-selection ───────────────
-  // When one or more OTHER review items are already selected, clicking a single
-  // item's Apply adds this item to the selection and applies the whole batch at
-  // once (instead of applying just this one). Capture phase so we preempt htmx's
-  // submit of this item's own form and fire the bulk apply instead.
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest && e.target.closest('.review-submit-btn, .manual-submit-btn');
-    if (!btn) return;
-    const form = btn.closest('form');
-    if (!form || !form.id) return;
-    let id = '';
-    if (form.id.startsWith('apply-form-')) id = form.id.slice('apply-form-'.length);
-    else if (form.id.startsWith('manual-form-')) id = form.id.slice('manual-form-'.length);
-    if (!id) return;
-    let othersChecked = 0;
-    reviewBoxes().forEach(b => { if (b.checked && b.value !== id) othersChecked++; });
-    if (othersChecked === 0) return;  // nothing else selected → normal single apply
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const mine = document.querySelector(
-      'input[name=job_ids][form=review-bulk-form][value="' + id + '"]');
-    if (mine && !mine.checked) {
-      mine.checked = true;
-      mine.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    const bulk = document.getElementById('review-bulk-form');
-    if (bulk) bulk.requestSubmit();
-  }, true);
 })();
 
 // ── Manual-tag: "+" row cloning + persistence across reload ──────────────

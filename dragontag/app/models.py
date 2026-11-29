@@ -194,8 +194,9 @@ class Job(SQLModel, table=True):
     # per-track as before.
     group_key: str | None = Field(default=None, index=True)
 
-    # FK to the Track row created/updated when this job completed.
-    track_id: int | None = Field(default=None, foreign_key="track.id")
+    # FK to the Track row created/updated when this job completed. The index
+    # also keeps review cleanup and scan pruning fast on larger job histories.
+    track_id: int | None = Field(default=None, foreign_key="track.id", index=True)
 
 
 class ReviewDraft(SQLModel, table=True):

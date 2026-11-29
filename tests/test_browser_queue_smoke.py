@@ -17,6 +17,12 @@ def test_checkbox_title_and_reload_state_are_independent():
         card = page.locator(".dt-review-list-item").first
         checkbox = card.locator('input[name="job_ids"]')
         title = card.locator('a[href*="job_id="]').first
+        select_all = page.locator("#review-select-all")
+        boxes = page.locator('input[name="job_ids"][form="review-bulk-form"]')
+        select_all.check()
+        assert boxes.count() == page.locator('input[name="job_ids"][form="review-bulk-form"]:checked').count()
+        select_all.uncheck()
+        assert not checkbox.is_checked()
         checkbox.click()
         assert parse_qs(urlsplit(page.url).query).get("view") == ["review"]
         assert checkbox.is_checked()

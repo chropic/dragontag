@@ -100,6 +100,7 @@ def test_library_browse_and_inspector_preserve_list_context(client, track):
     detail = client.get("/library", params={**params, "track_id": str(tid)})
     assert detail.status_code == 200
     assert "Back to tracks" in detail.text
+    assert "Old Album" in {album["album"] for album in detail.context["albums"]}
     assert 'name="sort" value="title"' in detail.text
     assert 'name="dir" value="desc"' in detail.text
 

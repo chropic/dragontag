@@ -2807,6 +2807,7 @@ def library(
             "active_id": active_id,
             "folder_available": folder_available,
             "open_track": open_track,
+            "albums": _existing_albums() if open_track else [],
             "form_values": getattr(request.state, "library_form_values", None),
             "action_error": getattr(request.state, "library_action_error", None),
             "library_actions": [(k, v[0], v[1]) for k, v in LIBRARY_ACTIONS.items()],

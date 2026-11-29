@@ -20,6 +20,7 @@
 - Bulk album re-tags publish each directory in a single transaction; the feeder leaves pending work queued on shutdown. Scans apply filename regexes to files only and ignore special files. ReplayGain only passes locked, indexed audio files to its tools, and lyrics writes keep the index update under the same lock.
 - The responsive shell groups navigation around browsing and work, with keyboard shortcuts off by default, visible focus, and in-flow status notices. Overview, native-form Import, separate Activity and Review, Library Health/Tools, the Track inspector, Change History, Settings, Schedules, Auth, and Help use consistent route context and preserve existing mutation/audit paths.
 - Version bumped to **0.2.0**. Condensed the user and frontend guides and removed repository-local Claude configuration; the tracked Git version hook is configured as described in [Versioning](docs/VERSIONING.md).
+- Restored one-off library scans and full-page album choices. Fixed Review select-all, draft state during search updates, and Stop feedback when progress switches jobs.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 

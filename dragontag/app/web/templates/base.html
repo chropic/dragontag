@@ -263,7 +263,12 @@
             } else {
               this.percent = d.percent === undefined ? null : d.percent;
               this.stoppable = !!d.stoppable;
-              this.jobId = d.job_id ?? null;
+              const jobId = d.job_id ?? null;
+              if (this.jobId !== jobId) {
+                this.stopRequested = false;
+                this.stopFailed = false;
+              }
+              this.jobId = jobId;
               const parts = [d.label || 'Background task'];
               if (d.total) parts[0] += ` (${d.current || 0}/${d.total})`;
               if (d.item) parts.push(d.item);
@@ -281,15 +286,18 @@
           }
         },
         async stop() {
-          if (this.jobId === null) return;
+          const jobId = this.jobId;
+          if (jobId === null) return;
           this.stopFailed = false;
           try {
-            const r = await fetch(`/jobs/${this.jobId}/cancel`, { method: 'POST' });
+            const r = await fetch(`/jobs/${jobId}/cancel`, { method: 'POST' });
+            if (this.jobId !== jobId) return;
             if (!r.ok) throw new Error('Stop request failed');
             this.stopRequested = true;
             this.announcement = 'Stop requested. Waiting for the task state to update.';
             this.poll();
           } catch (_) {
+            if (this.jobId !== jobId) return;
             this.stopFailed = true;
             this.announcement = 'Stop request failed. Retry is available.';
           }

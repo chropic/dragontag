@@ -108,4 +108,6 @@ def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
     assert "Prune known junk" in response.text
     assert 'name="action_keys" value="prune"' in response.text
     assert 'action="/library/cleanup"' in response.text
+    assert 'action="/library/scan"' in response.text
+    assert 'name="return_to" value="/library/tools"' in response.text
     assert "Audio and non-empty folders are kept." in response.text

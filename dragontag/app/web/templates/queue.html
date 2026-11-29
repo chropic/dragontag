@@ -9,7 +9,11 @@
 </div>
 
 <script>
-window.dtServerReviewDrafts = {{ review_drafts | tojson }};
+  window.dtServerReviewDrafts = {{ review_drafts | tojson }};
+  function sameManualDraft(local, saved) {
+    return !!saved && Object.keys(local).length === Object.keys(saved).length &&
+      Object.keys(local).every(key => JSON.stringify(local[key]) === JSON.stringify(saved[key]));
+  }
   window.dtManualHasSaved = function (id) {
     const value = window.dtServerReviewDrafts[String(id)] || window.dtServerReviewDrafts[Number(id)];
     return !!(value && (value.title || (Array.isArray(value.artist) && value.artist.some(Boolean))));
@@ -607,20 +611,17 @@ window.dtServerReviewDrafts = {{ review_drafts | tojson }};
       const localManual = manualLocal[String(id)];
       const state = manualForm && manualForm.dataset.draftState;
       const savedManual = serverDrafts[String(id)] || serverDrafts[Number(id)];
-      if (manualForm && ['saving', 'failed', 'unverified'].includes(state) &&
-          manualHasText(localManual)) {
+      if (['saving', 'failed', 'unverified'].includes(state) ||
+          (localManual && (savedManual || manualHasText(localManual)) &&
+            !sameManualDraft(localManual, savedManual))) {
         problems.push('Job ' + id + ': manual tags are not confirmed saved on the server.');
-        return;
-      }
-      if (!manualForm && manualHasText(localManual) && !manualIsComplete(savedManual)) {
-        problems.push('Job ' + id + ': manual tags are not available from the server; open the item and save them again.');
         return;
       }
       if (manualIsComplete(savedManual)) {
         decisions.push({ id, manual: savedManual, description: 'server-saved manual tags' });
         return;
       }
-      if (manualForm && manualHasText(localManual) && state !== 'saved') {
+      if (manualHasText(localManual) || manualHasText(savedManual)) {
         problems.push('Job ' + id + ': finish saving or clear the manual draft before bulk apply.');
         return;
       }
@@ -778,23 +779,6 @@ dtKeys.register('a', () => {
       const note = card.querySelector('.dt-custom-cover-warning');
       if (note) note.textContent = 'Custom cover must be selected again; uploaded bytes are not saved.';
     }
-    const serverHasDraft = Object.prototype.hasOwnProperty.call(window.dtServerReviewDrafts, String(id));
-    if (serverHasDraft) {
-      const manual = card.querySelector('.dt-manual-form');
-      if (manual) manual.dataset.draftState = 'saved';
-    } else {
-      let local = {};
-      try { local = JSON.parse(localStorage.getItem('dt.review.manual') || '{}') || {}; }
-      catch (_) {}
-      if (local[id] && Object.values(local[id]).some(value =>
-        Array.isArray(value)
-          ? value.some(item => String(item).trim())
-          : String(value == null ? '' : value).trim()
-      )) {
-        const manual = card.querySelector('.dt-manual-form');
-        if (manual) manual.dataset.draftState = 'unverified';
-      }
-    }
   }
   document.addEventListener('change', function (event) {
     const card = event.target.closest && event.target.closest('.dt-review-item[data-job-id]');
@@ -845,6 +829,7 @@ dtKeys.register('a', () => {
     if (!all) return;
     const boxes = [...reviewBoxes()];
     all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    all.indeterminate = !all.checked && boxes.some(b => b.checked);
   };
   const restoreSel = () => {
     const sel = loadSel();
@@ -857,7 +842,9 @@ dtKeys.register('a', () => {
     if (t.name === 'job_ids' && t.getAttribute('form') === 'review-bulk-form') {
       saveSel(); syncSelectAll();
     } else if (t.id === 'review-select-all') {
+      reviewBoxes().forEach(box => { box.checked = t.checked; });
       saveSel();
+      syncSelectAll();
     }
   });
   window.addEventListener('DOMContentLoaded', restoreSel);
@@ -1023,6 +1010,7 @@ dtKeys.register('a', () => {
   }
   function restoreForm(form) {
     if (!form || !form.dataset.jobId) return;
+    if (['saving', 'failed', 'unverified'].includes(form.dataset.draftState)) return;
     const data = loadAll()[form.dataset.jobId];
     if (!data) return;
     const t = form.querySelector('input[name=title]');
@@ -1051,16 +1039,16 @@ dtKeys.register('a', () => {
     if (rt && data.release_type != null) rt.value = data.release_type;
     const adv = form.querySelector('select[name=advisory]');
     if (adv && data.advisory != null) adv.value = data.advisory;
-    const serverHasDraft = Object.prototype.hasOwnProperty.call(
-      window.dtServerReviewDrafts, String(form.dataset.jobId));
-    if (serverHasDraft) {
+    const serverDraft = window.dtServerReviewDrafts[form.dataset.jobId];
+    if (sameManualDraft(data, serverDraft)) {
       form.dataset.draftState = 'saved';
-    } else if (Object.values(data).some(value =>
+    } else if (serverDraft || Object.values(data).some(value =>
       Array.isArray(value)
         ? value.some(item => String(item).trim())
         : String(value == null ? '' : value).trim()
     )) {
       form.dataset.draftState = 'unverified';
+      form.querySelector('.dt-draft-status').textContent = 'Local edits are not confirmed saved';
     }
   }
 

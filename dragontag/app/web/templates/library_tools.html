@@ -31,6 +31,12 @@
 </form>
 
 {% if folder_available %}
+<form method="post" action="/library/scan" class="mb-4">
+  <input type="hidden" name="folder_id" value="{{ active_id }}">
+  <input type="hidden" name="return_to" value="/library/tools">
+  <button class="min-h-11 border border-[#657065] px-3">Scan folder</button>
+  <p class="mt-2 text-sm text-[#A6B0A6]">Refresh the track index after adding files or editing tags outside dragontag.</p>
+</form>
 {% set report_keys = ['verify_integrity', 'validate_tags', 'find_duplicates', 'find_missing_tracks', 'scan_health', 'cleanup'] %}
 {% set helper_keys = ['extract_covers', 'fetch_covers', 'fetch_lyrics', 'tag_advisories', 'fix_genres', 'replaygain'] %}
 <form method="post" action="/library/actions" class="space-y-4">

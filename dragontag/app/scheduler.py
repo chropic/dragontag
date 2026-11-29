@@ -163,6 +163,15 @@ def run_task_by_type(task: ScheduledTask) -> int | None:
 
 
 def _tick() -> None:
+    # These DB reads/updates are not covered by a running-job row.
+    # Serialize them with restore for the full tick.
+    from .backup import operation_lock
+
+    with operation_lock():
+        _tick_locked()
+
+
+def _tick_locked() -> None:
     # Reap stalled/hung tasks first so a wedged job can't block its task type
     # from ever running again (and so the same-kind check below sees the truth).
     tasks.reap_stale_jobs()

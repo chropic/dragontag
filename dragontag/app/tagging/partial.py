@@ -27,14 +27,24 @@ def advisory_to_rtng(advisory: int) -> int:
     return 1 if advisory else 2
 
 
-def write_lyrics(path: Path, lyrics: str, advisory: int | None = None) -> None:
-    """Embed ``lyrics`` (and optionally ``advisory``) into ``path`` in-place."""
+def write_lyrics(
+    path: Path,
+    lyrics: str,
+    advisory: int | None = None,
+    lyrics_ttml: str | None = None,
+) -> None:
+    """Embed readable lyrics, optional TTML timing, and advisory in-place."""
     s = _suffix(path)
     with atomic_inplace(path) as tmp:
         if s == ".flac":
             from mutagen.flac import FLAC
             f = FLAC(str(tmp))
             f["LYRICS"] = [lyrics]
+            f.pop("UNSYNCEDLYRICS", None)
+            if lyrics_ttml:
+                f["LYRICS_TTML"] = [lyrics_ttml]
+            else:
+                f.pop("LYRICS_TTML", None)
             if advisory is not None:
                 f["ITUNESADVISORY"] = [str(advisory)]
             f.save()
@@ -47,7 +57,22 @@ def write_lyrics(path: Path, lyrics: str, advisory: int | None = None) -> None:
             if f.tags is None:
                 f.add_tags()
             f.tags.delall("USLT")
+            f.tags.delall("SYLT")
+            f.tags.delall("TXXX:LYRICS_TTML")
             f.tags.add(_id3.USLT(encoding=3, lang="eng", desc="", text=lyrics))
+            if lyrics_ttml:
+                from .lyrics_format import ttml_to_id3_items
+
+                f.tags.add(
+                    _id3.TXXX(encoding=3, desc="LYRICS_TTML", text=[lyrics_ttml])
+                )
+                timed_items = ttml_to_id3_items(lyrics_ttml)
+                if timed_items:
+                    f.tags.add(
+                        _id3.SYLT(
+                            encoding=3, lang="eng", format=2, type=1, text=timed_items
+                        )
+                    )
             if advisory is not None:
                 f.tags.delall("TXXX:ITUNESADVISORY")
                 f.tags.add(_id3.TXXX(encoding=3, desc="ITUNESADVISORY", text=[str(advisory)]))
@@ -58,6 +83,11 @@ def write_lyrics(path: Path, lyrics: str, advisory: int | None = None) -> None:
             if f.tags is None:
                 f.add_tags()
             f.tags["\xa9lyr"] = [lyrics]
+            ttml_key = "----:com.apple.iTunes:LYRICS_TTML"
+            if lyrics_ttml:
+                f.tags[ttml_key] = [lyrics_ttml.encode("utf-8")]
+            else:
+                f.tags.pop(ttml_key, None)
             if advisory is not None:
                 f.tags["rtng"] = [advisory_to_rtng(advisory)]
             f.save()
@@ -383,29 +413,81 @@ def read_genre(path: Path) -> list[str]:
     return [g for g in (str(x).strip() for x in raw) if g]
 
 
-def read_lyrics(path: Path) -> str | None:
-    """Read embedded lyrics from ``path`` without a full tag parse."""
+def read_lyrics_bundle(path: Path) -> tuple[str | None, str | None]:
+    """Read readable lyrics and TTML from ``path`` without a full tag parse."""
     s = _suffix(path)
     if s == ".flac":
         from mutagen.flac import FLAC
         f = FLAC(str(path))
-        v = f.get("LYRICS") or f.get("lyrics")
-        return v[0] if v else None
+        lyrics_values = f.get("LYRICS") or f.get("lyrics") or f.get("UNSYNCEDLYRICS")
+        ttml_values = f.get("LYRICS_TTML") or f.get("lyrics_ttml")
+        lyrics = str(lyrics_values[0]) if lyrics_values else None
+        ttml = str(ttml_values[0]) if ttml_values else None
     elif s in (".mp3", ".wav"):
         from mutagen.mp3 import MP3
         from mutagen.wave import WAVE
         cls = MP3 if s == ".mp3" else WAVE
         f = cls(str(path))
         if not f.tags:
-            return None
+            return None, None
         uslt = f.tags.getall("USLT")
-        return uslt[0].text if uslt else None
+        lyrics = uslt[0].text if uslt else None
+        ttml = None
+        for frame in f.tags.getall("TXXX"):
+            if str(getattr(frame, "desc", "")).casefold() == "lyrics_ttml":
+                values = getattr(frame, "text", [])
+                if values:
+                    ttml = str(values[0])
+                    break
+        sylt_frames = f.tags.getall("SYLT")
+        if sylt_frames and (not lyrics or not ttml):
+            from .lyrics_format import timed_items_to_ttml
+
+            pairs = []
+            for text, timestamp in (sylt_frames[0].text or []):
+                try:
+                    timestamp = int(timestamp)
+                except (TypeError, ValueError):
+                    continue
+                if str(text).strip():
+                    pairs.append((str(text), timestamp))
+            if not ttml and getattr(sylt_frames[0], "format", 2) == 2:
+                ttml = timed_items_to_ttml(pairs)
+            if not lyrics:
+                lyrics = " ".join(text for text, _ in pairs) or None
     elif s in (".m4a", ".mp4"):
         from mutagen.mp4 import MP4
         f = MP4(str(path))
-        v = (f.tags or {}).get("\xa9lyr")
-        return v[0] if v else None
-    return None
+        values = (f.tags or {}).get("\xa9lyr")
+        lyrics = str(values[0]) if values else None
+        ttml_values = (f.tags or {}).get("----:com.apple.iTunes:LYRICS_TTML")
+        ttml = _decode_text(ttml_values[0]) if ttml_values else None
+    else:
+        return None, None
+
+    if lyrics and _looks_like_ttml(lyrics):
+        ttml = ttml or lyrics
+        from .lyrics_format import ttml_to_plain_text
+
+        lyrics = ttml_to_plain_text(lyrics) or lyrics
+    if ttml and not lyrics:
+        from .lyrics_format import ttml_to_plain_text
+
+        lyrics = ttml_to_plain_text(ttml) or None
+    return lyrics, ttml
+
+
+def read_lyrics(path: Path) -> str | None:
+    """Read readable lyrics, including lyrics carried only as TTML or ID3 SYLT."""
+    return read_lyrics_bundle(path)[0]
+
+
+def _decode_text(value) -> str:
+    return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else str(value)
+
+
+def _looks_like_ttml(value: str) -> bool:
+    return "<tt" in value[:500].lower()
 
 
 def write_cover(path: Path, data: bytes, mime: str = "image/jpeg") -> None:

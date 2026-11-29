@@ -163,7 +163,7 @@ def test_commit_routes_to_review_on_cover_fetch_failure(tmp_path, monkeypatch):
 # ---- apply-match: snapshot + FileChange + lyrics preserved ----
 
 def test_apply_match_records_change_and_keeps_lyrics(client, tmp_path, monkeypatch):
-    from dragontag.app.tagging.partial import read_lyrics, write_lyrics
+    from dragontag.app.tagging.partial import read_lyrics, read_lyrics_bundle, write_lyrics
 
     p = tmp_path / "track.wav"
     _make_wav(p)
@@ -173,7 +173,13 @@ def test_apply_match_records_change_and_keeps_lyrics(client, tmp_path, monkeypat
         p, title="Old Title", artist="Old Artist", album=None, album_artist=None,
         track=None, track_total=None, disc=None, disc_total=None,
     )
-    write_lyrics(p, "la la la", 1)
+    old_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">'
+        '<span begin="00:00:01.000" end="00:00:02.000">la la la</span>'
+        '</p></div></body></tt>'
+    )
+    write_lyrics(p, "la la la", 1, old_ttml)
 
     with session() as s:
         t = Track(path=str(p), title="Old Title", artist="Old Artist", has_lyrics=True)
@@ -198,6 +204,7 @@ def test_apply_match_records_change_and_keeps_lyrics(client, tmp_path, monkeypat
 
     # Lyrics survived the canonical rewrite.
     assert read_lyrics(p) == "la la la"
+    assert read_lyrics_bundle(p) == ("la la la", old_ttml)
     # Audit row exists at the file's location with the pre-write snapshot.
     with session() as s:
         change = s.exec(
@@ -215,3 +222,4 @@ def test_apply_match_records_change_and_keeps_lyrics(client, tmp_path, monkeypat
     assert ok
     from mutagen.wave import WAVE
     assert WAVE(str(p)).tags.getall("TIT2")[0].text == ["Old Title"]
+    assert read_lyrics_bundle(p) == ("la la la", old_ttml)

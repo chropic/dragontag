@@ -13,6 +13,7 @@ tags in place, not the file byte-for-byte (a documented limitation).
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +108,7 @@ def _capture_id3(path: Path, ext: str) -> dict[str, list[str]]:
     for frame in audio.tags.values():
         if isinstance(frame, TXXX):
             out["TXXX:" + frame.desc] = [str(x) for x in frame.text]
-        elif isinstance(frame, TextFrame):
+        elif isinstance(frame, TextFrame) and frame.FrameID != "SYLT":
             out[frame.FrameID] = [str(x) for x in frame.text]
         # APIC / UFID / COMM and other binary frames are skipped.
     # Embedded lyrics (USLT) are text, not binary, and a user expects a revert
@@ -116,11 +117,24 @@ def _capture_id3(path: Path, ext: str) -> dict[str, list[str]]:
     uslt = audio.tags.getall("USLT")
     if uslt:
         out["USLT"] = [str(uslt[0].text)]
+    sylt = audio.tags.getall("SYLT")
+    if sylt:
+        frame = sylt[0]
+        out["SYLT"] = [
+            json.dumps({
+                "encoding": int(frame.encoding),
+                "lang": str(frame.lang),
+                "format": int(frame.format),
+                "type": int(frame.type),
+                "desc": str(frame.desc),
+                "text": [[str(text), int(timestamp)] for text, timestamp in frame.text],
+            })
+        ]
     return out
 
 
 def _restore_id3(path: Path, tags: dict[str, list[str]], ext: str) -> None:
-    from mutagen.id3 import Frames, TXXX, USLT
+    from mutagen.id3 import Frames, SYLT, TXXX, USLT
 
     with atomic_inplace(path) as tmp:
         audio = _open_id3(tmp, ext)
@@ -143,6 +157,23 @@ def _restore_id3(path: Path, tags: dict[str, list[str]], ext: str) -> None:
                 # restore it explicitly rather than via the generic Frames path.
                 if vals:
                     audio.tags.add(USLT(encoding=3, lang="eng", desc="", text=vals[0]))
+                continue
+            if key == "SYLT":
+                if vals:
+                    saved = json.loads(vals[0])
+                    audio.tags.add(
+                        SYLT(
+                            encoding=int(saved.get("encoding", 3)),
+                            lang=saved.get("lang", "eng"),
+                            format=int(saved.get("format", 2)),
+                            type=int(saved.get("type", 1)),
+                            desc=saved.get("desc", ""),
+                            text=[
+                                (str(text), int(timestamp))
+                                for text, timestamp in saved.get("text", [])
+                            ],
+                        )
+                    )
                 continue
             cls = Frames.get(key)
             if cls is None:

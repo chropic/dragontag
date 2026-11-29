@@ -26,6 +26,7 @@ import requests
 from sqlmodel import Session, select
 
 from ..config import env, settings
+from ..backup import operation_lock
 from ..db import session
 from ..identify import acoustid as acid
 from ..identify import existing_tags, filename_parse
@@ -35,7 +36,7 @@ from ..library import filelock
 from ..library.duplicates import find_duplicate_tracks
 from ..library.mover import move, move_lyric_sidecar, write_cover_jpg
 from ..library.paths import DestinationUnresolved, DestinationUnsafe, build_destination
-from ..models import FileChange, Job, JobStatus, ReviewReason, append_job_log
+from ..models import FileChange, Job, JobStatus, ReviewReason, Track, append_job_log
 from ..tagging import snapshot
 from ..tagging.coverart import fetch_for_release, fetch_for_release_group, find_local_cover
 from ..tagging.schema import TrackTags
@@ -115,7 +116,7 @@ def enqueue(
     elected MusicBrainz release so their release-level tags can't drift
     apart. ``None`` keeps the per-track path.
     """
-    with _enqueue_lock, session() as s:
+    with operation_lock(), _enqueue_lock, session() as s:
         existing = s.exec(
             select(Job).where(
                 Job.source_path == str(path),
@@ -251,6 +252,32 @@ def _append_log(job: Job, line: str) -> None:
     job.log = append_job_log(job.log, line.rstrip() + "\n")
 
 
+def is_track_protected(s: Session, path: Path) -> bool:
+    """Check the live Track flag for either spelling of a path."""
+    paths = {str(path)}
+    try:
+        paths.add(str(path.resolve()))
+    except (OSError, RuntimeError):
+        pass
+    return s.exec(
+        select(Track).where(
+            Track.protected.is_(True),
+            Track.path.in_(paths),
+        )
+    ).first() is not None
+
+
+def _skip_if_protected(s: Session, job: Job, path: Path) -> bool:
+    if not is_track_protected(s, path):
+        return False
+    _set(job, status=JobStatus.skipped)
+    _append_log(job, f"Skipped {path.name}: track is protected.")
+    s.add(job)
+    s.commit()
+    log.info("pipeline: skipped protected track %s", path)
+    return True
+
+
 def process(job_id: int) -> None:
     """Top-level worker entry point: load the job, run the pipeline, save errors."""
     with session() as s:
@@ -285,6 +312,8 @@ def _process_inner(s: Session, job: Job) -> None:
             s.commit()
             return
 
+    if _skip_if_protected(s, job, src):
+        return
     _set(job, status=JobStatus.identifying)
     _append_log(job, f"Identifying {src.name}")
     s.add(job)
@@ -803,25 +832,55 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
             _append_log(job, f"Fetched cover {cover.width}x{cover.height} ({cover.mime})")
 
     # ----- lyrics + advisory -----
-    if settings().lyrics_enabled:
+    from ..tagging.partial import read_lyrics_bundle
+
+    previous_info: dict = {}
+    previous_lyrics = previous_ttml = None
+    try:
+        # Read under the same per-path lock used by the final rewrite. The
+        # network request happens after releasing it; the final locked read
+        # below closes the race with another in-process lyric edit.
+        with filelock.path_lock(src):
+            previous_info = existing_tags.read(src)
+            previous_lyrics, previous_ttml = read_lyrics_bundle(src)
+    except Exception as exc:
+        log.debug("could not read existing lyrics from %s: %s", src, exc)
+    had_lyrics = _has_embedded_lyrics(previous_info, previous_lyrics, previous_ttml)
+    lyrics_replaced = False
+    advisory_replaced = False
+    if _should_fetch_lyrics(
+        enabled=settings().lyrics_enabled,
+        skip_existing=settings().lyrics_skip_existing,
+        has_existing=had_lyrics,
+    ):
         from ..tagging import lyrics_fetcher
         from ..tagging.advisory import is_explicit
-        fetched = lyrics_fetcher.fetch(
+
+        fetched = lyrics_fetcher.fetch_result(
             artist=tags.artist_display,
             title=tags.title,
             album=tags.album,
+            duration=previous_info.get("duration"),
         )
         if fetched is not None:
-            tags.lyrics = fetched
+            tags.lyrics = fetched.text
+            tags.lyrics_ttml = fetched.ttml
+            lyrics_replaced = True
             # Only auto-fill advisory when the caller hasn't set one — a manual
-            # "explicit"/"clean" choice on the review card must survive. Safe
-            # for the auto path too where advisory starts None.
+            # "explicit"/"clean" choice on the review card must survive.
             if tags.advisory is None:
-                tags.advisory = 1 if is_explicit(fetched) else 0
+                tags.advisory = 1 if is_explicit(fetched.text) else 0
+                advisory_replaced = True
             rating = "explicit" if tags.advisory else "clean"
-            _append_log(job, f"Lyrics fetched ({rating})")
+            _append_log(
+                job,
+                f"Lyrics fetched from {fetched.provider} "
+                f"({fetched.sync_level}; {rating})",
+            )
         else:
             _append_log(job, "No lyrics found")
+    elif settings().lyrics_enabled and had_lyrics:
+        _append_log(job, "Lyrics fetch skipped (already embedded)")
 
     _set(job, status=JobStatus.tagging, score=score)
     job.chosen_tags_json = _tags_to_dict(tags)
@@ -832,6 +891,36 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
     # Held for the full write+move so a concurrent revert/move-back (HTTP
     # thread) can't read/rewrite the same file mid-flight (S2).
     with filelock.path_lock(src):
+        if _skip_if_protected(s, job, src):
+            return
+        try:
+            current_info = existing_tags.read(src)
+            current_lyrics, current_ttml = read_lyrics_bundle(src)
+            lyrics_replaced = _preserve_embedded_lyrics(
+                tags,
+                current_info,
+                current_lyrics,
+                current_ttml,
+                skip_existing=settings().lyrics_skip_existing,
+                lyrics_replaced=lyrics_replaced,
+                advisory_replaced=advisory_replaced,
+            )
+        except Exception as exc:
+            log.debug("could not preserve existing lyrics on %s: %s", src, exc)
+            # If the final read fails after a successful initial read, retain
+            # that known bundle rather than letting the canonical writer clear
+            # lyrics (and advisory) that it could no longer inspect.
+            _preserve_embedded_lyrics(
+                tags,
+                previous_info,
+                previous_lyrics,
+                previous_ttml,
+                skip_existing=settings().lyrics_skip_existing,
+                lyrics_replaced=lyrics_replaced,
+                advisory_replaced=advisory_replaced,
+            )
+        job.chosen_tags_json = _tags_to_dict(tags)
+        s.add(job)
         original_snapshot = snapshot.capture(src)
         original_path = str(src)
 
@@ -855,14 +944,6 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
             # write above is just as destructive as the happy path's, so it
             # must stay auditable/revertible.
             _append_log(job, f"Destination unresolved (library scan failed): {e}")
-            _set(
-                job,
-                status=JobStatus.needs_review,
-                review_reason=(ReviewReason.destination_unresolved if isinstance(e, DestinationUnresolved)
-                               else ReviewReason.destination_unsafe),
-            )
-            s.add(job)
-            s.commit()
             _record_change(
                 s,
                 job,
@@ -872,6 +953,17 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
                 new_tags=job.chosen_tags_json,
                 cover_jpg_created=False,
             )
+            _set(
+                job,
+                status=JobStatus.needs_review,
+                review_reason=(
+                    ReviewReason.destination_unresolved
+                    if isinstance(e, DestinationUnresolved)
+                    else ReviewReason.destination_unsafe
+                ),
+            )
+            s.add(job)
+            s.commit()
             return
         # Persist the destination *before* the physical move. If the worker is hard
         # killed (OOM/SIGKILL) mid-move, the job row already records where the file
@@ -887,14 +979,6 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
         if not result.moved and result.conflict:
             # Don't auto-overwrite — kick to review so the user decides.
             _append_log(job, f"Destination conflict: {dest}")
-            _set(
-                job,
-                status=JobStatus.needs_review,
-                review_reason=ReviewReason.destination_conflict,
-                destination_path=str(dest),
-            )
-            s.add(job)
-            s.commit()
             # The tags were already rewritten in place above — that write is
             # just as destructive as the happy path's, so it must be auditable
             # and revertible even though the move was blocked. file_path is
@@ -909,45 +993,56 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
                 new_tags=job.chosen_tags_json,
                 cover_jpg_created=False,
             )
+            _set(
+                job,
+                status=JobStatus.needs_review,
+                review_reason=ReviewReason.destination_conflict,
+                destination_path=str(dest),
+            )
+            s.add(job)
+            s.commit()
             return
 
         move_lyric_sidecar(src, dest)
 
-    # ----- side-effect: write cover.jpg next to the file -----
-    cover_jpg = dest.parent / "cover.jpg"
-    cover_existed = cover_jpg.exists()
-    if cover:
-        write_cover_jpg(
-            dest.parent,
-            cover.data,
-            min_overwrite_pixels=settings().cover_min_overwrite_pixels,
-            new_width=cover.width,
+        # ----- side-effect: write cover.jpg next to the file -----
+        cover_jpg = dest.parent / "cover.jpg"
+        cover_existed = cover_jpg.exists()
+        if not is_track_protected(s, src):
+            if cover:
+                write_cover_jpg(
+                    dest.parent,
+                    cover.data,
+                    min_overwrite_pixels=settings().cover_min_overwrite_pixels,
+                    new_width=cover.width,
+                )
+            elif tags.cover_bytes:
+                # User-supplied art (picker or custom upload): always write sidecar.
+                write_cover_jpg(dest.parent, tags.cover_bytes, min_overwrite_pixels=0, new_width=0)
+        track = _upsert_track(s, dest, tags, lib_root, original_path=original_path)
+        job.track_id = track.id
+        _set(job, destination_path=str(dest))
+        _append_log(job, f"Done -> {dest}")
+        # Resolve server-side review drafts while retaining external outcomes.
+        from ..review_state import cleanup_review_state
+        cleanup_review_state(s, job.id)
+        s.add(job)
+
+        # Keep the job active until every final DB write is complete: restore's
+        # idle check relies on active job rows to avoid swapping the DB beneath
+        # a worker's open session.
+        _record_change(
+            s,
+            job,
+            original_path=original_path,
+            original_snapshot=original_snapshot,
+            dest=dest,
+            new_tags=job.chosen_tags_json,
+            cover_jpg_created=(not cover_existed and cover_jpg.exists()),
         )
-    elif tags.cover_bytes:
-        # User-supplied art (picker or custom upload): always write sidecar.
-        write_cover_jpg(dest.parent, tags.cover_bytes, min_overwrite_pixels=0, new_width=0)
-
-    track = _upsert_track(s, dest, tags, lib_root, original_path=original_path)
-    job.track_id = track.id
-    _set(job, status=JobStatus.done, destination_path=str(dest))
-    _append_log(job, f"Done -> {dest}")
-    # Resolve server-side review drafts in this existing final transaction.
-    # Submitted/verified contribution outcomes are retained by the helper.
-    from ..review_state import cleanup_review_state
-    cleanup_review_state(s, job.id)
-    s.add(job)
-    s.commit()
-
-    # ----- record the change so it can be reviewed / reverted -----
-    _record_change(
-        s,
-        job,
-        original_path=original_path,
-        original_snapshot=original_snapshot,
-        dest=dest,
-        new_tags=job.chosen_tags_json,
-        cover_jpg_created=(not cover_existed and cover_jpg.exists()),
-    )
+        _set(job, status=JobStatus.done)
+        s.add(job)
+        s.commit()
 
     from ..notify import post_done
     post_done(job, tags)
@@ -1038,7 +1133,7 @@ def _upsert_track(
             tags.mb_album_artist_ids[0] if tags.mb_album_artist_ids else None
         )
         existing.advisory = tags.advisory
-        existing.has_lyrics = bool(tags.lyrics)
+        existing.has_lyrics = bool(tags.lyrics or tags.lyrics_ttml)
         existing.duration = duration
         existing.last_seen = now
         s.add(existing)
@@ -1064,7 +1159,7 @@ def _upsert_track(
             tags.mb_album_artist_ids[0] if tags.mb_album_artist_ids else None
         ),
         advisory=tags.advisory,
-        has_lyrics=bool(tags.lyrics),
+        has_lyrics=bool(tags.lyrics or tags.lyrics_ttml),
         duration=duration,
         indexed_at=now,
         last_seen=now,
@@ -1082,6 +1177,45 @@ def _tags_to_dict(tags) -> dict:
     cover is embedded in the file, not stored in the DB.
     """
     return {k: v for k, v in tags.__dict__.items() if k != "cover_bytes"}
+
+
+def _has_embedded_lyrics(info: dict, lyrics: str | None, ttml: str | None) -> bool:
+    return bool(info.get("has_lyrics") or lyrics or ttml)
+
+
+def _should_fetch_lyrics(*, enabled: bool, skip_existing: bool, has_existing: bool) -> bool:
+    return enabled and not (skip_existing and has_existing)
+
+
+def _preserve_embedded_lyrics(
+    tags: TrackTags,
+    info: dict,
+    lyrics: str | None,
+    ttml: str | None,
+    *,
+    skip_existing: bool,
+    lyrics_replaced: bool,
+    advisory_replaced: bool = False,
+) -> bool:
+    """Carry lyrics/advisory across the writers' canonical tag-set replacement."""
+    if skip_existing and _has_embedded_lyrics(info, lyrics, ttml):
+        # Skip-if-embedded wins even if a concurrent edit completed after the
+        # earlier read and while the lyrics lookup was in flight.
+        tags.lyrics = lyrics
+        tags.lyrics_ttml = ttml
+        if tags.advisory is None or advisory_replaced:
+            tags.advisory = info.get("advisory")
+        return False
+    if not lyrics_replaced:
+        # A disabled fetch or upstream miss must never turn the canonical
+        # clear-and-rewrite into accidental lyric deletion.
+        if tags.lyrics is None:
+            tags.lyrics = lyrics
+        if tags.lyrics_ttml is None:
+            tags.lyrics_ttml = ttml
+        if tags.advisory is None:
+            tags.advisory = info.get("advisory")
+    return lyrics_replaced
 
 
 # ---------------------------------------------------------------------------

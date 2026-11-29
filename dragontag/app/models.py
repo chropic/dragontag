@@ -7,10 +7,10 @@ when a job stops in ``needs_review`` the structured data needed to resume it
 """
 from __future__ import annotations
 
-from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from pydantic import NaiveDatetime
 from sqlalchemy import JSON, String
 from sqlmodel import Column, Field, SQLModel
 
@@ -45,7 +45,7 @@ class LibraryFolder(SQLModel, table=True):
     label: str = ""                    # user-friendly display name
     enabled: bool = True
     priority: int = 0                  # lower value = preferred when routing
-    created_at: datetime = Field(default_factory=now_utc)
+    created_at: NaiveDatetime = Field(default_factory=now_utc)
 
 
 class Track(SQLModel, table=True):
@@ -81,8 +81,8 @@ class Track(SQLModel, table=True):
     # Toggled from the per-track edit menu after a manual correction.
     protected: bool = Field(default=False)
 
-    last_seen: datetime = Field(default_factory=now_utc)
-    indexed_at: datetime = Field(default_factory=now_utc)
+    last_seen: NaiveDatetime = Field(default_factory=now_utc)
+    indexed_at: NaiveDatetime = Field(default_factory=now_utc)
 
 
 class JobStatus(str, Enum):
@@ -165,8 +165,8 @@ class Job(SQLModel, table=True):
     manual_selection: bool = False
 
     status: JobStatus = Field(default=JobStatus.queued, index=True)
-    created_at: datetime = Field(default_factory=now_utc, index=True)
-    updated_at: datetime = Field(default_factory=now_utc, index=True)
+    created_at: NaiveDatetime = Field(default_factory=now_utc, index=True)
+    updated_at: NaiveDatetime = Field(default_factory=now_utc, index=True)
 
     review_reason: ReviewReason | None = None
     score: float | None = None  # final confidence score of the chosen candidate
@@ -208,8 +208,8 @@ class ReviewDraft(SQLModel, table=True):
 
     job_id: int = Field(primary_key=True, foreign_key="job.id")
     fields_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=now_utc)
-    updated_at: datetime = Field(default_factory=now_utc, index=True)
+    created_at: NaiveDatetime = Field(default_factory=now_utc)
+    updated_at: NaiveDatetime = Field(default_factory=now_utc, index=True)
 
 
 class MusicBrainzContribution(SQLModel, table=True):
@@ -235,11 +235,11 @@ class MusicBrainzContribution(SQLModel, table=True):
     log: str = ""
     task_id: int | None = Field(default=None, index=True)
     task_ids_json: list[int] = Field(default_factory=list, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=now_utc, index=True)
-    updated_at: datetime = Field(default_factory=now_utc, index=True)
-    handed_off_at: datetime | None = None
-    verified_at: datetime | None = None
-    applied_at: datetime | None = None
+    created_at: NaiveDatetime = Field(default_factory=now_utc, index=True)
+    updated_at: NaiveDatetime = Field(default_factory=now_utc, index=True)
+    handed_off_at: NaiveDatetime | None = None
+    verified_at: NaiveDatetime | None = None
+    applied_at: NaiveDatetime | None = None
 
 
 class IncompleteAlbum(SQLModel, table=True):
@@ -258,7 +258,7 @@ class IncompleteAlbum(SQLModel, table=True):
     local_count: int = 0
     expected_count: int = 0
     missing_titles_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
-    checked_at: datetime = Field(default_factory=now_utc)
+    checked_at: NaiveDatetime = Field(default_factory=now_utc)
 
 
 class HealthItem(SQLModel, table=True):
@@ -277,7 +277,7 @@ class HealthItem(SQLModel, table=True):
     track_id: int | None = Field(default=None, foreign_key="track.id")
     path: str = ""  # audio file (or album dir) the finding is about
     detail_json: dict = Field(default_factory=dict, sa_column=Column(JSON))
-    checked_at: datetime = Field(default_factory=now_utc)
+    checked_at: NaiveDatetime = Field(default_factory=now_utc)
 
 
 class ScheduledTask(SQLModel, table=True):
@@ -293,13 +293,13 @@ class ScheduledTask(SQLModel, table=True):
     task_type: str
     params_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     enabled: bool = True
-    created_at: datetime = Field(default_factory=now_utc)
-    last_run_at: datetime | None = None
+    created_at: NaiveDatetime = Field(default_factory=now_utc)
+    last_run_at: NaiveDatetime | None = None
     # Separate from last_run_at so the UI never presents an offline-skipped
     # occurrence as work that actually ran.
-    last_skipped_at: datetime | None = None
+    last_skipped_at: NaiveDatetime | None = None
     last_status: str | None = None     # "ok" | "error: …" | "skipped: …"
-    next_run_at: datetime | None = None
+    next_run_at: NaiveDatetime | None = None
 
 
 class FileChange(SQLModel, table=True):
@@ -314,7 +314,7 @@ class FileChange(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     job_id: int | None = Field(default=None, foreign_key="job.id", index=True)
-    created_at: datetime = Field(default_factory=now_utc, index=True)
+    created_at: NaiveDatetime = Field(default_factory=now_utc, index=True)
 
     # Where the file lives now (the post-move library path) and where it came
     # from before the move — kept for display / diagnostics.
@@ -330,5 +330,5 @@ class FileChange(SQLModel, table=True):
     # True only when we created a new cover.jpg (so revert may safely remove it).
     cover_jpg_created: bool = False
 
-    reverted_at: datetime | None = None
+    reverted_at: NaiveDatetime | None = None
     revert_error: str | None = None

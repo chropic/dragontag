@@ -154,19 +154,28 @@ def _norm_advisory(raw: str | None) -> int | None:
 def _has_lyrics(tags: Any) -> bool:
     """True when the file carries any embedded lyrics tag.
 
-    Covers ID3 ``USLT`` frames (keyed ``USLT::lang``, so a plain ``.get`` misses
-    them — use ``getall``), Vorbis ``LYRICS``/``UNSYNCEDLYRICS``, and MP4 ``\xa9lyr``.
+    Covers ID3 ``USLT``/``SYLT`` frames (keyed by language, so use ``getall``),
+    Vorbis lyric comments, and MP4 ``\xa9lyr`` / dragontag's TTML atom.
     """
     if tags is None:
         return False
     getall = getattr(tags, "getall", None)
     if callable(getall):
         try:
-            if getall("USLT"):
+            if getall("USLT") or getall("SYLT"):
                 return True
         except Exception:
             pass
-    for k in ("LYRICS", "lyrics", "UNSYNCEDLYRICS", "unsyncedlyrics", "\xa9lyr"):
+    for k in (
+        "LYRICS",
+        "lyrics",
+        "UNSYNCEDLYRICS",
+        "unsyncedlyrics",
+        "LYRICS_TTML",
+        "lyrics_ttml",
+        "\xa9lyr",
+        "----:com.apple.iTunes:LYRICS_TTML",
+    ):
         try:
             v = tags.get(k)
         except Exception:

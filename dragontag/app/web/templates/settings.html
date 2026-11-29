@@ -53,7 +53,7 @@
                value="{{ settings.network_timeout_seconds }}"
                class="mt-1 p-1.5 bg-black border border-[#2a2a2a] text-white w-32 focus:outline-none">
       </label>
-      {{ hint("Per-request timeout for outbound MusicBrainz and AcoustID calls. Bounds a half-open connection so a stalled network can't hang the ingest worker indefinitely. 15s is a sensible default; raise it on a slow link.") }}
+      {{ hint("Per-request timeout for outbound MusicBrainz, AcoustID, and lyric-provider calls. Bounds a half-open connection so a stalled network can't hang the ingest worker indefinitely. 15s is a sensible default; raise it on a slow link.") }}
     </div>
     <div>
       <label class="block"><span class="text-[#8a8a8a]">Fingerprint timeout (seconds)</span>
@@ -79,9 +79,45 @@
     <div>
       <label class="flex items-center gap-2">
         <input type="checkbox" name="lyrics_enabled" {% if settings.lyrics_enabled %}checked{% endif %}>
-        Fetch lyrics from LRCLIB
+        Fetch lyrics during tagging
       </label>
-      {{ hint("Fetches synced (LRC) or plain-text lyrics from LRCLIB and embeds them in the file. Also runs the explicit-content classifier to set the advisory flag.") }}
+      {{ hint("Tries LiriQo's Apple Music lyrics first, favoring native word/character timing. Timings are embedded as TTML (and ID3 SYLT where supported) alongside readable lyrics; selected providers are used only as fallbacks. The explicit-content classifier sets the advisory flag.") }}
+    </div>
+    <div class="space-y-2">
+      <span class="text-[#8a8a8a]">Accept lyric quality</span>
+      <label class="flex items-center gap-2">
+        <input type="checkbox" name="lyrics_fetch_native" {% if settings.lyrics_fetch_native %}checked{% endif %}>
+        Native word / character timing
+      </label>
+      <label class="flex items-center gap-2">
+        <input type="checkbox" name="lyrics_fetch_synced" {% if settings.lyrics_fetch_synced %}checked{% endif %}>
+        Line-synced lyrics
+      </label>
+      <label class="flex items-center gap-2">
+        <input type="checkbox" name="lyrics_fetch_unsynced" {% if settings.lyrics_fetch_unsynced %}checked{% endif %}>
+        Plain text
+      </label>
+      {{ hint("Disable lower tiers to prefer a timing level over a more complete but less precisely synced result. If every accepted tier misses, no replacement is made.") }}
+    </div>
+    <div>
+      <span class="text-[#8a8a8a]">Fallback providers</span>
+      <div class="grid grid-cols-2 gap-2 mt-1">
+        {% for provider_id, provider_name in lyrics_fallback_options %}
+        <label class="flex items-center gap-2">
+          <input type="checkbox" name="lyrics_fallback_providers" value="{{ provider_id }}"
+                 {% if provider_id in settings.lyrics_fallback_providers %}checked{% endif %}>
+          {{ provider_name }}
+        </label>
+        {% endfor %}
+      </div>
+      {{ hint("Apple Music is always tried first. If it misses the selected quality tiers, enabled fallbacks are tried in the order shown here. LRCLIB stays enabled by default for existing installations.") }}
+    </div>
+    <div>
+      <label class="flex items-center gap-2">
+        <input type="checkbox" name="lyrics_skip_existing" {% if settings.lyrics_skip_existing %}checked{% endif %}>
+        Skip tracks that already have embedded lyrics
+      </label>
+      {{ hint("Also preserves embedded lyrics and their timing when a full re-tag clears and rewrites the file's tags.") }}
     </div>
     <div>
       <label class="flex items-center gap-2">
@@ -307,6 +343,8 @@
       "labels": "Record label name(s) that issued the release.",
       "language": "Language of the release's track listing (ISO code, e.g. eng).",
       "lyricist": "Lyricist credits from MusicBrainz relationships.",
+      "lyrics": "Readable lyrics stored in the file's native lyric field.",
+      "lyrics_ttml": "Timed lyric markup preserving word/character timing for compatible readers.",
       "mb_album_artist_ids": "MusicBrainz artist ID(s) of the album artist. Skipping MB IDs makes exact re-identification harder later.",
       "mb_album_id": "MusicBrainz release ID — the strongest key for re-identifying the exact edition later. Also used by cover fetch.",
       "mb_artist_ids": "MusicBrainz artist ID(s) of the track artist(s).",

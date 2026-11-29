@@ -103,6 +103,7 @@ def write(path: Path, tags: TrackTags, sep) -> None:
             "CONDUCTOR",
             "LYRICIST",
             "ARRANGER",
+            "LYRICS_TTML",
             "ACOUSTID_ID",
             "MUSICBRAINZ_TRACKID",
             "MUSICBRAINZ_RELEASETRACKID",

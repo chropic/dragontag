@@ -11,6 +11,17 @@ def test_defaults_are_valid():
     UserSettings()
 
 
+def test_lyrics_fallback_provider_list_deduplicates_and_ignores_unknown_ids():
+    cfg = UserSettings(
+        lyrics_fallback_providers=[
+            "lrclib", "not-a-provider", "musixmatch_richsync", "kuwo", "lrclib"
+        ]
+    )
+    assert cfg.lyrics_fallback_providers == [
+        "lrclib", "musixmatch_richsync", "kuwo"
+    ]
+
+
 def test_format_specs_in_templates_are_accepted():
     UserSettings(
         filename_template_single="{track:02d}. {title}.{ext}",

@@ -107,9 +107,12 @@ class TrackTags:
     cover_mime: str = "image/jpeg"
 
     # --- lyrics & advisory ---
-    # lyrics: plain text, LRC, or Enhanced LRC; fetched by tagging/lyrics_fetcher.py
+    # Keep readable lyrics in LYRICS and high-resolution sync data separately
+    # in LYRICS_TTML. It can preserve native word/character timings, while
+    # Enhanced LRC source text remains available for compatible readers.
     # advisory: 0=clean, 1=explicit, None=no lyrics available
     lyrics: str | None = None
+    lyrics_ttml: str | None = None
     advisory: int | None = None
 
     # --- tagger attribution ---
@@ -213,6 +216,7 @@ class TrackTags:
 
         # ----- lyrics & advisory -----
         put("LYRICS", self.lyrics)
+        put("LYRICS_TTML", self.lyrics_ttml)
         if self.advisory is not None:
             d["ITUNESADVISORY"] = str(self.advisory)
 

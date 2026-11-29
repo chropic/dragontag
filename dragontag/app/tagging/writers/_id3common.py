@@ -28,6 +28,7 @@ from mutagen.id3 import (
     TIT2,
     TLAN,
     TMED,
+    SYLT,
     TEXT,
     TPE1,
     TPE2,
@@ -105,6 +106,7 @@ TXXX_FIELDS = (
     "TOTALDISCS",
     "CATALOGNUMBER",
     "ARRANGER",
+    "LYRICS_TTML",
     "TAGGER",
 )
 
@@ -189,5 +191,19 @@ def populate_id3(id3: ID3, tags: TrackTags, sep) -> None:
     # ----- lyrics & advisory -----
     if tags.lyrics:
         id3.add(USLT(encoding=3, lang="eng", desc="", text=tags.lyrics))
+    if tags.lyrics_ttml:
+        from ..lyrics_format import ttml_to_id3_items
+
+        timed_items = ttml_to_id3_items(tags.lyrics_ttml)
+        if timed_items:
+            id3.add(
+                SYLT(
+                    encoding=3,
+                    lang="eng",
+                    format=2,  # milliseconds from the start of the audio
+                    type=1,  # lyrics
+                    text=timed_items,
+                )
+            )
     if tags.advisory is not None:
         id3.add(TXXX(encoding=3, desc="ITUNESADVISORY", text=[str(tags.advisory)]))

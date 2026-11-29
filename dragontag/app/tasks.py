@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from sqlmodel import select
 
+from .backup import operation_lock
 from .db import session
 from .models import Job, JobStatus, append_job_log
 from .timeutil import now_utc
@@ -169,7 +170,7 @@ class TaskCtx:
 
 def run_task(kind: str, name: str, fn: Callable[[TaskCtx], Any]) -> int:
     """Run ``fn`` in a daemon thread, tracked by a Job row. Returns the job id."""
-    with session() as s:
+    with operation_lock(), session() as s:
         job = Job(source_path="", original_name=name, kind=kind, status=JobStatus.running)
         s.add(job)
         s.commit()

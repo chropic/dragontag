@@ -15,7 +15,7 @@ Drop an audio file. Get a perfectly tagged, organized result — automatically.
 
 ---
 
-dragontag identifies every file against **MusicBrainz** (with optional **AcoustID** fingerprinting), writes a complete, casing-exact tag set, embeds cover art from the Cover Art Archive, fetches synced lyrics from LRCLIB, and moves the file into a clean `Artist / Album / 01. Title.flac` structure.
+dragontag identifies every file against **MusicBrainz** (with optional **AcoustID** fingerprinting), writes a complete, casing-exact tag set, embeds cover art from the Cover Art Archive, fetches native timed lyrics from LiriQo with configurable fallbacks, and moves the file into a clean `Artist / Album / 01. Title.flac` structure.
 
 High-confidence matches flow through hands-free. Low-confidence files land in a review queue where you pick the right candidate, resolve conflicts, or fill in missing fields — all from the browser.
 
@@ -38,7 +38,7 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 |---|---|
 | **Format coverage** | FLAC · MP3 (ID3v2.4) · WAV (ID3 chunk) · M4A / MP4 |
 | **Cover art** | Best available resolution from Cover Art Archive, resized to ≤ 1200 px, embedded in the file *and* written as `cover.jpg` |
-| **Lyrics** | Synced LRC or plain text from LRCLIB, embedded per-format |
+| **Lyrics** | Native word/character timing preferred; line-synced and plain-text fallbacks are configurable |
 | **Advisory tagging** | Explicit content auto-classified from lyrics and written as `ITUNESADVISORY` |
 | **Smart formatting** | Title Case, qualifier parenthesization (`Song Live` → `Song (Live)`), grammar fixes (ALL-CAPS, contractions, possessives) |
 | **Genre filter** | MB community tags filtered against a ~1500-entry canonical genre list — kills noise like "billboard top 100"; clean tags survive as a fallback |
@@ -54,7 +54,7 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 | **Helpers & reports** | Individual per-folder actions: fetch lyrics/covers, extract covers, tag advisories, fix genres, ReplayGain (in-place, single-field, never move files), plus read-only reports (verify integrity, validate tags, find duplicates, find missing tracks), prune junk, and cleanup |
 | **Cleanup & quarantine** | The **Cleanup** action merges case-twin artist folders (`fakemink`/`Fakemink` — strict case/punctuation equality, never fuzzy) and edition-suffix twin album folders (`Afraid` / `Afraid - Single` / `Afraid (Deluxe)`), and moves dead folders + leftover non-audio into a quarantine folder (`<library>/.dragontag-trash`). Cover art is conservative: only byte-identical duplicates are quarantined — distinct images always stay with their album. Report-only by default; the apply variant never deletes and never touches audio. Ingest also reuses existing case-variant/edition folders (race-proof, fail-closed on I/O errors) to prevent new twins |
 | **Damaged-library recovery** | `Scan → Retag → Cleanup (apply)`: the retag pass unifies split albums and produces clean names; cleanup merges leftover twin folders |
-| **Completions page** | Library health in one place: coverage meters (lyrics/tagged/covers/genres) over live sections (songs without lyrics with per-row LRCLIB fetch, untagged files, duplicate tracks + twin album folders, tag problems) and snapshot sections with refresh jobs (incomplete albums vs MusicBrainz, missing covers/genres from a read-only file scan). Rows deep-link into fixes; the page never moves or deletes files |
+| **Completions page** | Library health in one place: coverage meters (lyrics/tagged/covers/genres) over live sections (songs without lyrics with per-row configured-provider fetch, untagged files, duplicate tracks + twin album folders, tag problems) and snapshot sections with refresh jobs (incomplete albums vs MusicBrainz, missing covers/genres from a read-only file scan). Rows deep-link into fixes; the page never moves or deletes files |
 | **Library table** | Column sorting and pagination (10 / 25 / 50 / 100 / 200); explicit advisory badge on each row |
 
 ### Workflow
@@ -154,7 +154,8 @@ configured through `DRAGONTAG_MAX_REQUEST_BYTES` and
 The **Settings** page covers everything below — changes are written atomically to `/config/settings.json`:
 
 - AcoustID fingerprint on/off, auto-apply confidence threshold
-- Network timeout for outbound MusicBrainz/AcoustID calls (default 15s, so a stalled connection can't wedge the worker)
+- Lyrics: automatic fetch, native/line/plain quality tiers, selectable provider fallbacks, and skip-if-embedded
+- Network timeout for outbound MusicBrainz/AcoustID/lyrics calls (default 15s, so a stalled connection can't wedge the worker)
 - Filename templates (single-disc and multi-disc) and artist-folder split separators
 - Per-tag multi-value separators (`ARTIST`, `GENRE`, `LABEL`, …)
 - Genre limit, casing, and canonical-list junk filter
@@ -193,7 +194,7 @@ The **Settings** page covers everything below — changes are written atomically
                           │                                       │
                           │  4. Assemble TrackTags from MB        │
                           │  5. Fetch cover art (CAA)             │
-                          │  6. Fetch lyrics (LRCLIB)             │
+                           │  6. Fetch lyrics (LiriQo + fallbacks)  │
                           │  7. Write tags (format-aware)         │
                           │  8. Move into library + cover.jpg     │
                           │  9. Fire webhook (if configured)      │
@@ -234,7 +235,8 @@ The canonical schema lives in [`schema.py`](dragontag/app/tagging/schema.py).
 | `GENRE` | Top community-voted MB tags, filtered for quality |
 | `LABEL` · `MEDIA` · `BARCODE` · `ISRC` | Label, format, barcode, and recording ISRC from MB |
 | `RELEASECOUNTRY` · `RELEASESTATUS` · `RELEASETYPE` · `SCRIPT` | Release metadata from MB |
-| `LYRICS` | Synced LRC (including Enhanced LRC word/syllable timestamps) or plain text from LRCLIB |
+| `LYRICS` | Readable lyric text in the format's native lyric field |
+| `LYRICS_TTML` | TTML timing document preserving native word/character or line timings |
 | `ITUNESADVISORY` | `0` = clean · `1` = explicit (auto-classified from lyrics) |
 | `ACOUSTID_ID` | AcoustID fingerprint match, or carried over from a pre-existing tag |
 | `MUSICBRAINZ_TRACKID` | MB recording ID — the primary link back to the source |

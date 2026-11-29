@@ -14,6 +14,7 @@ settings schema) before any live file is touched, then swaps the files in with
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -24,7 +25,10 @@ import tarfile
 import tempfile
 import threading
 import uuid
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
+from typing import Callable, ParamSpec, TypeVar
 
 from .timeutil import now_utc
 
@@ -32,11 +36,51 @@ log = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
 _KEEP_BACKUPS = 10
-
-# Config-dir files included in a bundle (besides the DB). Optional ones are
-# skipped when absent.
+# Config-dir files included in a bundle (besides the DB). Optional ones are skipped.
 _CONFIG_FILES = ("settings.json", "password.hash", "acoustid.key")
 _backup_lock = threading.Lock()
+_RESTORABLE_FILES = frozenset({"dragontag.db", *_CONFIG_FILES})
+_ARCHIVE_MEMBERS = _RESTORABLE_FILES | {"manifest.json"}
+
+_operation_lock = threading.RLock()
+_operation_state = threading.local()
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+@contextmanager
+def operation_lock():
+    """Serialize backup/restore work with job admission across threads/processes."""
+    with _operation_lock:
+        depth = getattr(_operation_state, "depth", 0)
+        if depth:
+            _operation_state.depth += 1
+            try:
+                yield
+            finally:
+                _operation_state.depth -= 1
+            return
+
+        from .config import env
+
+        lock_path = env().config_path / ".dragontag-backup-restore.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+b") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            _operation_state.depth = 1
+            try:
+                yield
+            finally:
+                _operation_state.depth = 0
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _serialized(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    @wraps(fn)
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with operation_lock():
+            return fn(*args, **kwargs)
+    return wrapped
 
 
 def _sha256(p: Path) -> str:
@@ -54,6 +98,7 @@ def backups_dir() -> Path:
     return d
 
 
+@_serialized
 def create_backup() -> Path:
     """Build, verify, and atomically publish a collision-safe backup.
 
@@ -65,7 +110,7 @@ def create_backup() -> Path:
     from .config import env
 
     config = env().config_path
-    stamp = now_utc().strftime("%Y%m%d-%H%M%S")
+    stamp = now_utc().strftime("%Y%m%d-%H%M%S-%f")
     out_dir = backups_dir()
     temp_path: Path | None = None
 
@@ -171,46 +216,82 @@ def validate_bundle(tar_path: Path) -> dict:
 
     try:
         with tarfile.open(tar_path, "r:gz") as tar:
-            for m in tar.getmembers():
-                # Reject path traversal / absolute members / links.
-                name = Path(m.name)
-                if name.is_absolute() or ".." in name.parts or not m.isfile():
-                    raise ValueError(f"Unsafe bundle member: {m.name}")
-            tar.extractall(staging)
-    except (tarfile.TarError, EOFError) as e:
-        tmpdir.cleanup()
-        raise ValueError(f"Not a valid backup archive: {e}")
-    except ValueError:
-        tmpdir.cleanup()
-        raise
+            members = tar.getmembers()
+            seen: set[str] = set()
+            for member in members:
+                # Backups have a fixed, flat layout. Do not let tarfile
+                # interpret platform-specific paths or materialize links.
+                if member.name not in _ARCHIVE_MEMBERS:
+                    raise ValueError(f"Unsafe bundle member: {member.name}")
+                if member.name in seen:
+                    raise ValueError(f"Duplicate bundle member: {member.name}")
+                if (
+                    member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                    or not member.isfile()
+                ):
+                    raise ValueError(f"Unsafe bundle member: {member.name}")
+                if member.size < 0:
+                    raise ValueError(f"Unsafe bundle member size: {member.name}")
+                seen.add(member.name)
 
-    try:
+            if "manifest.json" not in seen:
+                raise ValueError("Bundle has no manifest.json — not a dragontag backup.")
+
+            # Extract only validated regular files by streaming their content
+            # into newly-created leaf files; never delegate path handling to
+            # TarFile.extractall().
+            for member in members:
+                source = tar.extractfile(member)
+                if source is None:
+                    raise ValueError(f"Could not read bundle member: {member.name}")
+                with source, (staging / member.name).open("xb") as target:
+                    shutil.copyfileobj(source, target, length=1 << 20)
+
         manifest_path = staging / "manifest.json"
-        if not manifest_path.exists():
-            raise ValueError("Bundle has no manifest.json — not a dragontag backup.")
-        manifest = json.loads(manifest_path.read_text("utf-8"))
+        try:
+            manifest = json.loads(manifest_path.read_text("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as e:
+            raise ValueError(f"Bundle manifest is invalid: {e}") from e
+        if not isinstance(manifest, dict):
+            raise ValueError("Bundle manifest is invalid.")
         if manifest.get("app") != "dragontag":
             raise ValueError("Bundle was not created by dragontag.")
-        if int(manifest.get("format_version", 0)) > FORMAT_VERSION:
+        version = manifest.get("format_version")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise ValueError("Bundle format version is invalid.")
+        if version > FORMAT_VERSION:
             raise ValueError(
-                f"Bundle format v{manifest.get('format_version')} is newer than this "
+                f"Bundle format v{version} is newer than this "
                 f"app supports (v{FORMAT_VERSION}). Upgrade dragontag first."
             )
 
-        files = manifest.get("files") or {}
+        files = manifest.get("files")
+        if not isinstance(files, dict):
+            raise ValueError("Bundle manifest has an invalid files list.")
+        if not set(files).issubset(_RESTORABLE_FILES):
+            raise ValueError("Bundle manifest contains an unsafe file name.")
+        if set(files) != seen - {"manifest.json"}:
+            raise ValueError("Bundle members do not match the manifest.")
         for name, digest in files.items():
             p = staging / name
-            if not p.exists():
-                raise ValueError(f"Bundle is missing {name} listed in its manifest.")
+            if (
+                not isinstance(digest, str)
+                or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)
+            ):
+                raise ValueError(f"Invalid checksum for {name} in bundle manifest.")
             if _sha256(p) != digest:
                 raise ValueError(f"Checksum mismatch for {name} — bundle is corrupt.")
 
         if "dragontag.db" in files:
-            conn = sqlite3.connect(str(staging / "dragontag.db"))
             try:
-                row = conn.execute("PRAGMA integrity_check").fetchone()
-            finally:
-                conn.close()
+                conn = sqlite3.connect(str(staging / "dragontag.db"))
+                try:
+                    row = conn.execute("PRAGMA integrity_check").fetchone()
+                finally:
+                    conn.close()
+            except sqlite3.DatabaseError as e:
+                raise ValueError("Database in bundle could not be read.") from e
             if not row or row[0] != "ok":
                 raise ValueError("Database in bundle failed its integrity check.")
 
@@ -227,8 +308,12 @@ def validate_bundle(tar_path: Path) -> dict:
     except ValueError:
         tmpdir.cleanup()
         raise
+    except Exception as e:
+        tmpdir.cleanup()
+        raise ValueError(f"Not a valid backup archive: {e}") from e
 
 
+@_serialized
 def restore_bundle(tar_path: Path) -> str:
     """Validate ``tar_path`` and swap its contents into the live config dir.
 

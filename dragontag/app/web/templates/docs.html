@@ -59,7 +59,7 @@ Drop file  →  Read existing tags + filename clues
            →  Score candidates  →  Pick best
            →  [score ≥ threshold] Fetch full MB data
                                   Fetch cover art (Cover Art Archive)
-                                  Fetch lyrics (LRCLIB) + detect advisory
+                                  Fetch best available lyrics + detect advisory
                                   Apply smart formatting (optional)
                                   Write tags  →  Move to library
            →  [score &lt; threshold or missing data] Review queue
@@ -127,7 +127,7 @@ Drop file  →  Read existing tags + filename clues
       <ul class="ml-5 list-disc list-inside space-y-0.5 text-[#cfcfcf]">
         <li><em>Extract embedded covers</em> — write a <code>cover.jpg</code> from each album's embedded picture when none exists on disk.</li>
         <li><em>Fetch cover art</em> — Cover Art Archive fetch for tracks with an MB album ID.</li>
-        <li><em>Fetch lyrics</em> — LRCLIB fetch + embed, no identify.</li>
+        <li><em>Fetch lyrics</em> — best selected provider/timing tier + embed, no identify.</li>
         <li><em>Tag advisories</em> — re-run the explicit-content classifier on already-embedded lyrics.</li>
         <li><em>Fix genres</em> — backfill missing genres from MusicBrainz community tags (the recording, then the release-group as a fallback) for tracks that have none. Only fills empty genres, never overwrites an existing one; tracks without a MusicBrainz id are left alone. Uses the network.</li>
         <li><em>Cleanup</em> — merge case-twin artist folders (<code>fakemink</code>/<code>Fakemink</code> — strict case/punctuation equality, never fuzzy) and edition-suffix twin album folders (<code>X</code> / <code>X - Single</code> / <code>X (Deluxe)</code>) into one, and move dead folders and leftover non-audio files into a quarantine folder (<code>&lt;library&gt;/.dragontag-trash</code> or a configured path). Cover art is handled conservatively: only <em>byte-identical</em> duplicates of the kept <code>cover.jpg</code> are quarantined — a visually distinct image always stays with its album under a unique name. <span class="text-[#ffb4b4]">Nothing is ever deleted and audio is never quarantined.</span> The "run" button reports only; the Cleanup card's <em>Apply</em> checkbox performs the merge/quarantine (tag values are left alone — the Retag pass owns tag agreement).</li>
@@ -141,7 +141,7 @@ Drop file  →  Read existing tags + filename clues
     </li>
     <li><strong>Completions link</strong> — the amber tab jumps to the Completions page (library health: missing tracks, duplicates, lyrics/cover/genre gaps, untagged files, tag problems). The old <code>/library/incomplete</code> URL redirects there.</li>
     <li><strong>Track table</strong> — click any column header to sort. Use the per-row checkboxes plus "Re-tag selected" to enqueue specific tracks. Choose your page size (10 / 25 / 50 / 100 / 200). The <code>×</code> at the end of a row removes a stuck entry from the DB only — the file is never touched, and a re-scan re-adds it.</li>
-    <li><strong>Edit a track</strong> — opens a modal with every field editable by hand. The header has <strong>protect</strong> (exempts the track from library actions overwriting your edit) and <strong>fetch lyrics</strong> (LRCLIB, this track only) buttons. A <strong>link to album</strong> picker lets you attach the track to an album already in your library — it copies that album's album, album artist, disc/track totals, and MusicBrainz album IDs onto the track with no new MusicBrainz lookup; title, artist, and track number are left as you have them.</li>
+    <li><strong>Edit a track</strong> — opens a modal with every field editable by hand. The header has <strong>protect</strong> (exempts the track from library actions overwriting your edit) and <strong>fetch lyrics</strong> (configured providers, this track only) buttons. A <strong>link to album</strong> picker lets you attach the track to an album already in your library — it copies that album's album, album artist, disc/track totals, and MusicBrainz album IDs onto the track with no new MusicBrainz lookup; title, artist, and track number are left as you have them.</li>
   </ul>
 </section>
 
@@ -149,7 +149,7 @@ Drop file  →  Read existing tags + filename clues
   <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">6b. Completions</h3>
   <p class="text-sm text-[#cfcfcf]">The Completions page (<code>/completions</code>, or <code>g</code> <code>m</code>) is the library-health report: what's missing or doubled, with links into fixes. It never moves or deletes files.</p>
   <ul class="text-sm text-[#cfcfcf] list-disc list-inside space-y-1">
-    <li><strong>Live sections</strong> (query the index on every load): songs without lyrics (per-row LRCLIB fetch), untagged files (no MusicBrainz ids — run Retag), duplicate tracks (same MB recording, or same artist/title with durations within 3 s) plus album folders that look like twins, and tag problems (missing core fields, mojibake, impossible track/disc numbers).</li>
+    <li><strong>Live sections</strong> (query the index on every load): songs without lyrics (per-row configured-provider fetch), untagged files (no MusicBrainz ids — run Retag), duplicate tracks (same MB recording, or same artist/title with durations within 3 s) plus album folders that look like twins, and tag problems (missing core fields, mojibake, impossible track/disc numbers).</li>
     <li><strong>Snapshot sections</strong> (refreshed by background jobs via the buttons at the top): incomplete albums — local track count below the MusicBrainz release total, with the missing titles ("missing tracks" refresh, uses the network) — and missing cover art / missing genres ("covers/genres" refresh: a read-only scan of every file). Snapshot rows show when they were checked and can be dismissed.</li>
     <li><strong>Summary tiles</strong> — coverage meters for lyrics, tagged, covers and genres, plus incomplete/duplicate counts; each tile jumps to its section.</li>
   </ul>
@@ -198,7 +198,7 @@ Drop file  →  Read existing tags + filename clues
 <section id="backup" class="space-y-3">
   <h3 class="font-bold border-b border-[#242424] pb-1.5 text-[#c7f0c7]">11. Backup &amp; restore</h3>
   <p class="text-sm text-[#cfcfcf]"><strong>Settings → Backup</strong> downloads a versioned tarball containing the SQLite database (a consistent snapshot, safe while the app runs), <code>settings.json</code>, the password hash and the AcoustID key, with a manifest and per-file checksums. The last 10 backups are also kept in <code>/config/backups</code>, and backups can be scheduled (§10).</p>
-  <p class="text-sm text-[#cfcfcf]">Restoring validates the bundle first (manifest, checksums, database integrity check, settings schema) and refuses while jobs are active; the previous files are kept beside the new ones as <code>*.pre-restore</code>. A container restart afterwards is recommended. If the UI can't boot, restore from the command line:</p>
+  <p class="text-sm text-[#cfcfcf]">Restoring validates the bundle first (manifest, checksums, database integrity check, settings schema), drains in-flight web requests, and refuses while jobs are active; the previous files are kept beside the new ones as <code>*.pre-restore</code>. A container restart afterwards is recommended. If the UI can't boot, stop the app before restoring from the command line—the offline tool cannot pause live work. Restore coordination is process-local, so stop all app processes when multiple processes share <code>/config</code>:</p>
   <pre class="text-xs bg-black border border-[#242424] p-2 overflow-x-auto text-[#cfcfcf]">python -m dragontag.tools.restore_backup /config/backups/dragontag-backup-XXXX.tar.gz</pre>
 </section>
 
@@ -236,6 +236,9 @@ Drop file  →  Read existing tags + filename clues
   <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">File formats</h4>
   <p class="text-sm text-[#cfcfcf]">Supported: <code class="text-xs">.flac</code> <code class="text-xs">.mp3</code> <code class="text-xs">.wav</code> <code class="text-xs">.m4a</code> <code class="text-xs">.mp4</code></p>
   <p class="text-sm text-[#8a8a8a]">FLAC uses Vorbis Comments. MP3/WAV use ID3v2.4 with TXXX frames for custom fields. MP4/M4A use standard atoms with <code class="text-xs">----:com.apple.iTunes:&lt;NAME&gt;</code> for custom fields — Picard-compatible.</p>
+
+  <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">Lyrics</h4>
+  <p class="text-sm text-[#cfcfcf]">Automatic lookup tries LiriQo's Apple Music result first, then the selected fallback providers. Settings control whether native word/character timing, line sync, and plain text are accepted. Readable lyrics stay in the format's usual lyric field; timed data is stored separately as <code class="text-xs">LYRICS_TTML</code> (plus ID3 <code class="text-xs">SYLT</code> on MP3/WAV). Skip-if-embedded also carries existing lyrics and timing through full re-tags.</p>
 
   <h4 class="text-sm text-[#cfcfcf] mt-4 font-bold">Template tokens</h4>
   <table class="w-full text-xs">

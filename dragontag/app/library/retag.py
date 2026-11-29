@@ -42,7 +42,7 @@ def apply_match(track_id: int, recording_id: str, release_id: str) -> tuple[bool
     from ..ingest.pipeline import _tags_to_dict, _upsert_track, prepare_tags
     from ..tagging import snapshot as _snapshot
     from ..tagging.coverart import fetch_for_release
-    from ..tagging.partial import read_lyrics
+    from ..tagging.partial import read_lyrics_bundle
     from ..tagging.writers import write_tags
 
     try:
@@ -69,7 +69,7 @@ def apply_match(track_id: int, recording_id: str, release_id: str) -> tuple[bool
                 tags.advisory = info.get("advisory")
             if info.get("has_lyrics"):
                 try:
-                    tags.lyrics = read_lyrics(p) or None
+                    tags.lyrics, tags.lyrics_ttml = read_lyrics_bundle(p)
                 except Exception:
                     pass
             write_tags(p, tags)

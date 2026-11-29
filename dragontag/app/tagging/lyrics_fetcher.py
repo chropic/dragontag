@@ -1,21 +1,128 @@
-"""LRCLIB lyrics client.
+"""Lyrics lookup and conversion.
 
-Fetches lyrics for a track by artist + title, returning synced LRC text when
-available or plain text as a fallback.  Synced lyrics are kept verbatim so
-Enhanced LRC word/syllable timestamps survive embedding.  All network errors
-are swallowed so a lyrics miss never fails the pipeline.
+LiriQo is queried in its fast quality mode first, which exposes Apple Music's
+native word/character timings when available. The slower all-provider request
+is only made when that result misses the enabled quality tiers. Timings are
+kept in TTML as well as readable plain lyrics. LRCLIB Enhanced LRC is retained
+as a line-synced fallback where possible; network misses never fail ingest.
 """
 from __future__ import annotations
 
 import logging
+import re
+from dataclasses import dataclass
+from typing import Any
 
 from ..config import settings
+from .lyrics_format import (
+    timed_lines_to_ttml,
+    ttml_timing_level,
+    ttml_to_line_ttml,
+    ttml_to_plain_text,
+)
 
 log = logging.getLogger(__name__)
 
-_BASE = "https://lrclib.net/api"
+_LIRIQO_BASE = "https://api.liriqo-alfarrizi.my.id/v1"
+_LRCLIB_BASE = "https://lrclib.net/api"
 _HEADERS = {"User-Agent": "dragontag/0.1 (https://github.com/chropic/dragontag)"}
-_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB cap on a single LRCLIB response
+_MAX_BYTES = 8 * 1024 * 1024
+_LRC_TS = re.compile(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]")
+_LRC_META = re.compile(
+    r"^\[(?:ar|ti|al|by|offset|re|ve|length|la|au|id|kana):[^\]]*\]$",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class LyricsResult:
+    """A lyric payload with independent human-readable and timed forms."""
+
+    text: str
+    provider: str
+    sync_level: str
+    ttml: str | None = None
+    synced_text: str | None = None
+
+
+def fetch_result(
+    artist: str | None,
+    title: str | None,
+    album: str | None = None,
+    duration: float | None = None,
+) -> LyricsResult | None:
+    """Return the best enabled lyric tier, preferring LiriQo's Apple Music data.
+
+    When the primary result is unsuitable, ``lyrics_fallback_providers`` is
+    honored in user-selected order using the API's full provider response.
+    """
+    if not artist or not title:
+        return None
+
+    cfg = settings()
+    if not (cfg.lyrics_fetch_native or cfg.lyrics_fetch_synced or cfg.lyrics_fetch_unsynced):
+        return None
+    query = _query_params(artist, title, album, duration)
+    data = None
+    primary_result: LyricsResult | None = None
+    try:
+        data = _request_json(f"{_LIRIQO_BASE}/lyrics", query)
+    except Exception as exc:
+        log.debug("LiriQo lyrics lookup failed for %r / %r: %s", artist, title, exc)
+
+    if isinstance(data, dict):
+        primary = data.get("primary")
+        if isinstance(primary, dict) and _candidate_matches(
+            primary, artist, title, duration, data.get("metadata")
+        ):
+            primary_result = _candidate_result(
+                primary, cfg, video_id=data.get("videoId"), allow_raw_ttml=True
+            )
+            if primary_result and _lyrics_result_rank(primary_result) >= _preferred_tier_rank(cfg):
+                return primary_result
+
+    providers = list(cfg.lyrics_fallback_providers)
+    if not providers:
+        return primary_result if isinstance(data, dict) else None
+
+    full = None
+    if isinstance(data, dict):
+        try:
+            full = _request_json(f"{_LIRIQO_BASE}/lyrics", {**query, "full": 1})
+        except Exception as exc:
+            log.debug("LiriQo fallback lookup failed for %r / %r: %s", artist, title, exc)
+
+    tracks = full.get("tracks") if isinstance(full, dict) else None
+    by_provider = {
+        row.get("provider"): row
+        for row in tracks or []
+        if isinstance(row, dict) and isinstance(row.get("provider"), str)
+    }
+    for provider in providers:
+        candidate = by_provider.get(provider)
+        if candidate is None or not _candidate_matches(
+            candidate, artist, title, duration,
+            full.get("metadata") if isinstance(full, dict) else None,
+        ):
+            continue
+        result = _candidate_result(candidate, cfg)
+        if result is not None and _lyrics_result_rank(result) >= _lyrics_result_rank(
+            primary_result
+        ):
+            return result
+
+    # Preserve the original direct LRCLIB path as a resilience fallback when
+    # its normalized LiriQo result is missing or unusable.
+    if "lrclib" in providers:
+        try:
+            result = _fetch_lrclib(artist, title, album, duration, cfg)
+            if result is not None and _lyrics_result_rank(result) >= _lyrics_result_rank(
+                primary_result
+            ):
+                return result
+        except Exception as exc:
+            log.debug("LRCLIB lyrics lookup failed for %r / %r: %s", artist, title, exc)
+    return primary_result if isinstance(data, dict) else None
 
 
 def fetch(
@@ -24,84 +131,325 @@ def fetch(
     album: str | None = None,
     duration: float | None = None,
 ) -> str | None:
-    """Return LRC/Enhanced LRC text, plain text, or None.
-
-    Tries an exact-match lookup first (artist + title + optional album/duration),
-    then falls back to a freetext search and takes the top result.
-    """
-    if not artist or not title:
-        return None
-    try:
-        return _fetch_inner(artist, title, album, duration)
-    except Exception as exc:
-        log.debug("lyrics fetch error for %r / %r: %s", artist, title, exc)
-        return None
+    """Compatibility wrapper returning readable lyrics, or ``None`` on a miss."""
+    result = fetch_result(artist, title, album, duration)
+    return result.text if result else None
 
 
-def _fetch_inner(artist, title, album, duration) -> str | None:
-    import json as _json
+def _query_params(artist, title, album, duration) -> dict[str, Any]:
+    params: dict[str, Any] = {"title": title, "artist": artist}
+    if album:
+        params["album"] = album
+    if duration is not None:
+        params["duration"] = max(1, int(duration))
+    return params
+
+
+def _preferred_tier_rank(cfg) -> int:
+    if cfg.lyrics_fetch_native:
+        return 2
+    if cfg.lyrics_fetch_synced:
+        return 1
+    return 0
+
+
+def _lyrics_result_rank(result: LyricsResult | None) -> int:
+    if result is None:
+        return -1
+    if result.sync_level in {"word", "character", "syllable"}:
+        return 2
+    if result.sync_level == "line":
+        return 1
+    return 0
+
+
+def _request_json(url: str, params: dict[str, Any]) -> Any:
+    import json
 
     from ..net import fetch_bytes
 
-    params: dict = {"track_name": title, "artist_name": artist}
+    response, body = fetch_bytes(
+        url,
+        params=params,
+        headers=_HEADERS,
+        timeout=settings().network_timeout_seconds,
+        max_bytes=_MAX_BYTES,
+        validate=False,
+        allow_redirects=False,
+    )
+    if response.status_code != 200:
+        return None
+    return json.loads(body)
+
+
+def _candidate_matches(
+    candidate: dict,
+    artist: str,
+    title: str,
+    duration: float | None,
+    metadata: Any = None,
+) -> bool:
+    """Reject title/artist near-misses and obviously different versions."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    got_title = candidate.get("title") or candidate.get("trackName") or metadata.get("title")
+    got_artist = candidate.get("artist") or candidate.get("artistName") or metadata.get("artist")
+    if _norm(got_title) != _norm(title) or _norm(got_artist) != _norm(artist):
+        return False
+    if duration is not None:
+        got_duration = candidate.get("duration") or metadata.get("duration")
+        try:
+            remote_duration = float(got_duration)
+        except (TypeError, ValueError):
+            remote_duration = None
+        if remote_duration is not None and abs(remote_duration - duration) > max(8, duration * 0.04):
+            return False
+    return True
+
+
+def _candidate_result(
+    candidate: dict,
+    cfg,
+    *,
+    video_id: Any = None,
+    allow_raw_ttml: bool = False,
+) -> LyricsResult | None:
+    if candidate.get("instrumental") or candidate.get("isInstrumental"):
+        return None
+    plain = candidate.get("plain")
+    if not isinstance(plain, str) or not plain.strip():
+        plain = candidate.get("plainLyrics") or ""
+    if not isinstance(plain, str) or not plain.strip():
+        plain = ""
+    timed = candidate.get("timed")
+    if not isinstance(timed, list):
+        timed = []
+    top_words = candidate.get("words")
+    if isinstance(top_words, list):
+        timed = [
+            ({**line, "words": top_words[index]}
+             if isinstance(line, dict) and not line.get("words")
+             and index < len(top_words) and isinstance(top_words[index], list)
+             else line)
+            for index, line in enumerate(timed)
+        ]
+    sync_level = str(candidate.get("syncLevel") or "").lower()
+    synced_lrc = candidate.get("syncedLyrics")
+    has_lrc_timing = isinstance(synced_lrc, str) and bool(_LRC_TS.search(synced_lrc))
+    raw_ttml = candidate.get("ttml")
+    if not isinstance(raw_ttml, str) or "<tt" not in raw_ttml[:500].lower():
+        raw_ttml = None
+    raw_level = ttml_timing_level(raw_ttml) if raw_ttml else None
+
+    # The optional endpoint returns upstream Apple Music TTML. Prefer it when
+    # it actually carries native spans; a line-only document must not replace
+    # richer word timings already present in the JSON response.
+    if allow_raw_ttml and cfg.lyrics_fetch_native and raw_level != "word":
+        fetched_ttml = _fetch_raw_ttml(video_id)
+        if fetched_ttml:
+            fetched_level = ttml_timing_level(fetched_ttml)
+            if fetched_level == "word" or raw_level is None:
+                raw_ttml = fetched_ttml
+                raw_level = fetched_level
+
+    has_word_timing = any(
+        isinstance(line, dict)
+        and isinstance(line.get("words"), list)
+        and any(
+            isinstance(word, dict)
+            and isinstance(word.get("text"), str)
+            and word.get("start") is not None
+            and word.get("end") is not None
+            for word in line["words"]
+        )
+        for line in timed
+    )
+    has_word_timing = has_word_timing and (
+        sync_level in {"word", "character", "syllable"} or bool(top_words)
+    )
+    if not plain and has_lrc_timing:
+        plain = _lrc_plain(synced_lrc)
+    if not plain and isinstance(raw_ttml, str):
+        plain = ttml_to_plain_text(raw_ttml)
+    if not plain and timed:
+        plain = "\n".join(
+            line["text"].strip()
+            for line in timed
+            if isinstance(line, dict) and isinstance(line.get("text"), str) and line["text"].strip()
+        )
+    if not plain.strip():
+        return None
+
+    has_line_timing = (
+        has_word_timing
+        or raw_level in {"word", "line"}
+        or sync_level == "line"
+        or has_lrc_timing
+        or any(
+            isinstance(line, dict) and line.get("start") is not None
+            for line in timed
+        )
+    )
+    provider = str(candidate.get("provider") or "unknown")
+    if raw_level == "word" and cfg.lyrics_fetch_native:
+        native_level = (
+            sync_level if sync_level in {"word", "character", "syllable"} else "word"
+        )
+        return LyricsResult(plain.strip(), provider, native_level, raw_ttml)
+
+    if has_word_timing and cfg.lyrics_fetch_native:
+        ttml = timed_lines_to_ttml(timed, word_timing=True)
+        if ttml and ttml_timing_level(ttml) == "word":
+            return LyricsResult(plain.strip(), provider, sync_level or "word", ttml)
+    if raw_level == "line" and cfg.lyrics_fetch_synced:
+        return LyricsResult(plain.strip(), provider, "line", raw_ttml)
+    if has_line_timing and cfg.lyrics_fetch_synced:
+        ttml = timed_lines_to_ttml(timed, word_timing=False)
+        if not ttml and raw_ttml:
+            ttml = ttml_to_line_ttml(raw_ttml)
+        if not ttml and has_lrc_timing:
+            ttml = _lrc_to_ttml(synced_lrc)
+        if ttml:
+            return LyricsResult(plain.strip(), provider, "line", ttml)
+    if cfg.lyrics_fetch_unsynced:
+        return LyricsResult(plain.strip(), provider, "plain")
+    return None
+
+
+def _fetch_raw_ttml(video_id: Any) -> str | None:
+    if not isinstance(video_id, str) or not video_id.strip():
+        return None
+    from ..net import fetch_bytes
+
+    try:
+        response, body = fetch_bytes(
+            f"{_LIRIQO_BASE}/ttml",
+            params={"v": video_id},
+            headers=_HEADERS,
+            timeout=settings().network_timeout_seconds,
+            max_bytes=_MAX_BYTES,
+            validate=False,
+            allow_redirects=False,
+        )
+        if response.status_code == 200:
+            text = body.decode("utf-8", errors="replace").strip()
+            if text.startswith("<?xml") or "<tt" in text[:500]:
+                return text
+    except Exception as exc:
+        log.debug("LiriQo raw TTML lookup failed: %s", exc)
+    return None
+
+
+def _fetch_lrclib(
+    artist: str,
+    title: str,
+    album: str | None,
+    duration: float | None,
+    cfg,
+) -> LyricsResult | None:
+    import json
+
+    from ..net import fetch_bytes
+
+    params: dict[str, Any] = {"track_name": title, "artist_name": artist}
     if album:
         params["album_name"] = album
     if duration is not None:
         params["duration"] = int(duration)
-
-    # Trusted host (hard-coded LRCLIB base) → skip SSRF validation, but cap the
-    # body so a misbehaving upstream can't stream gigabytes of JSON into memory.
-    resp, body = fetch_bytes(
-        f"{_BASE}/get", params=params, headers=_HEADERS,
-        timeout=settings().network_timeout_seconds, max_bytes=_MAX_BYTES, validate=False,
-        allow_redirects=True,  # trusted host
+    response, body = fetch_bytes(
+        f"{_LRCLIB_BASE}/get", params=params, headers=_HEADERS,
+        timeout=cfg.network_timeout_seconds, max_bytes=_MAX_BYTES, validate=False,
+        allow_redirects=True,
     )
-    if resp.status_code == 200:
-        result = _parse(_json.loads(body))
+    if response.status_code == 200:
+        result = _lrclib_result(json.loads(body))
         if result is not None:
             return result
 
-    # Fallback: search endpoint. The /search results are ranked by relevance,
-    # not exact-matched, so the top hit can be a *different* song — accepting it
-    # blindly would embed the wrong lyrics (and skew the explicit classifier).
-    # Take the first hit whose artist + title actually match the request.
-    search_params = {"track_name": title, "artist_name": artist}
-    resp, body = fetch_bytes(
-        f"{_BASE}/search", params=search_params, headers=_HEADERS,
-        timeout=settings().network_timeout_seconds, max_bytes=_MAX_BYTES, validate=False,
-        allow_redirects=True,  # trusted host
+    response, body = fetch_bytes(
+        f"{_LRCLIB_BASE}/search",
+        params={"track_name": title, "artist_name": artist},
+        headers=_HEADERS,
+        timeout=cfg.network_timeout_seconds,
+        max_bytes=_MAX_BYTES,
+        validate=False,
+        allow_redirects=True,
     )
-    if resp.status_code == 200:
-        hits = _json.loads(body)
+    if response.status_code == 200:
+        hits = json.loads(body)
         if isinstance(hits, list):
             for hit in hits:
-                if _hit_matches(hit, artist, title):
-                    return _parse(hit)
-
+                if not isinstance(hit, dict) or not _hit_matches(hit, artist, title):
+                    continue
+                if not _candidate_matches(hit, artist, title, duration):
+                    continue
+                result = _lrclib_result(hit)
+                if result is not None:
+                    return result
     return None
 
 
-def _norm(s: str | None) -> str:
-    return (s or "").strip().lower()
+def _lrclib_result(data: dict) -> LyricsResult | None:
+    if data.get("instrumental"):
+        return None
+    synced = data.get("syncedLyrics")
+    if isinstance(synced, str) and synced.strip():
+        plain = _lrc_plain(synced)
+        ttml = _lrc_to_ttml(synced)
+        if ttml and settings().lyrics_fetch_synced:
+            return LyricsResult(
+                plain,
+                "lrclib",
+                "line",
+                ttml,
+                synced,
+            )
+    plain = data.get("plainLyrics")
+    if not isinstance(plain, str) or not plain.strip():
+        plain = _lrc_plain(synced) if isinstance(synced, str) else ""
+    if plain and plain.strip() and settings().lyrics_fetch_unsynced:
+        return LyricsResult(plain.strip(), "lrclib", "plain")
+    return None
+
+
+def _lrc_plain(text: str) -> str:
+    return "\n".join(
+        line.strip()
+        for line in (_LRC_TS.sub("", row).strip() for row in text.splitlines())
+        if line and not _LRC_META.fullmatch(line)
+    )
+
+
+def _lrc_to_ttml(text: str) -> str | None:
+    timed: list[tuple[int, str]] = []
+    for row in text.splitlines():
+        matches = list(_LRC_TS.finditer(row))
+        lyric = _LRC_TS.sub("", row).strip()
+        if not lyric:
+            continue
+        for match in matches:
+            fraction = (match.group(3) or "").ljust(3, "0")[:3]
+            millis = (int(match.group(1)) * 60 + int(match.group(2))) * 1_000
+            millis += int(fraction or "0")
+            timed.append((millis, lyric))
+    timed.sort(key=lambda item: item[0])
+    lines = []
+    for index, (start, text) in enumerate(timed):
+        next_start = timed[index + 1][0] if index + 1 < len(timed) else start + 5_000
+        lines.append({"text": text, "start": start, "end": max(start + 1, next_start)})
+    return timed_lines_to_ttml(lines, word_timing=False)
+
+
+def _norm(value: Any) -> str:
+    return " ".join(str(value or "").strip().lower().split())
 
 
 def _hit_matches(hit: dict, artist: str, title: str) -> bool:
-    """True when a /search hit plausibly refers to the requested track.
-
-    Conservative: the hit's track/artist names must equal the request after
-    case/whitespace normalization (LRCLIB echoes both back on every hit).
-    """
-    return (
-        _norm(hit.get("trackName")) == _norm(title)
-        and _norm(hit.get("artistName")) == _norm(artist)
-    )
+    """True only when a LRCLIB search hit matches the requested credit/title."""
+    return _norm(hit.get("trackName")) == _norm(title) and _norm(hit.get("artistName")) == _norm(artist)
 
 
 def _parse(data: dict) -> str | None:
+    """Legacy LRCLIB parser retained for callers that used the old helper."""
     if data.get("instrumental"):
         return None
-    if data.get("syncedLyrics"):
-        return data["syncedLyrics"]
-    if data.get("plainLyrics"):
-        return data["plainLyrics"]
-    return None
+    return data.get("syncedLyrics") or data.get("plainLyrics") or None

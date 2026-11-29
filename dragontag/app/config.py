@@ -31,6 +31,22 @@ from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+LYRICS_FALLBACK_OPTIONS = (
+    ("lrclib", "LRCLIB"),
+    ("unison_community", "Unison"),
+    ("musixmatch_richsync", "Musixmatch"),
+    ("lyricfind", "LyricFind"),
+    ("netease", "NetEase Cloud Music"),
+    ("petitlyrics", "PetitLyrics"),
+    ("kugou_legato", "KuGou"),
+    ("kuwo", "Kuwo"),
+    ("migu", "Migu"),
+    ("qq_portato", "QQ Music"),
+    ("ytm_line", "YouTube Music"),
+)
+_LYRICS_FALLBACK_IDS = {provider for provider, _ in LYRICS_FALLBACK_OPTIONS}
+
+
 def _check_template(tmpl: str, **placeholders: Any) -> None:
     """Reject a path template with broken syntax or unknown placeholders.
 
@@ -96,7 +112,8 @@ class UserSettings(BaseModel):
     # Below this the file is routed to /review. Bounded to the score model's
     # actual [0, 1] range.
     score_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
-    # Network timeout (seconds) for outbound API calls (MusicBrainz, AcoustID).
+    # Network timeout (seconds) for outbound API calls (MusicBrainz, AcoustID,
+    # lyrics providers).
     # Without it a half-open connection can hang the single ingest worker
     # thread indefinitely, wedging all further processing. Must be positive —
     # 0 would become socket.setdefaulttimeout(0), failing every MB call.
@@ -199,9 +216,36 @@ class UserSettings(BaseModel):
     folder_artist_split_separators: str = ""
 
     # ----- lyrics -----
-    # Fetch lyrics from LRCLIB and embed them in the audio file.
-    # Also runs the explicit-content classifier and writes ITUNESADVISORY.
+    # Fetch lyrics and embed them in the audio file. Native word-timed results
+    # are preferred; line-synced and plain-text tiers are independently gated.
     lyrics_enabled: bool = True
+    lyrics_fetch_native: bool = True
+    lyrics_fetch_synced: bool = True
+    lyrics_fetch_unsynced: bool = True
+    # Apple Music is always tried first. These providers are only considered
+    # as fallbacks, in the order selected in Settings. LRCLIB remains enabled
+    # by default for continuity with the original lyrics integration.
+    lyrics_fallback_providers: list[str] = Field(default_factory=lambda: ["lrclib"])
+    # Keep a user's embedded lyrics rather than fetching over them. Full tag
+    # writes also carry the existing lyric text forward when no replacement is
+    # found, so skipping a lookup never means deleting the current lyric.
+    lyrics_skip_existing: bool = True
+
+    @field_validator("lyrics_fallback_providers", mode="before")
+    @classmethod
+    def _valid_lyrics_fallback_providers(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, (list, tuple)):
+            return value
+        # Ignore stale/unknown provider IDs from hand-edited settings instead
+        # of making the entire settings file unusable.
+        return list(dict.fromkeys(
+            provider for provider in value
+            if isinstance(provider, str) and provider in _LYRICS_FALLBACK_IDS
+        ))
 
     # ----- smart formatting -----
     # Apply Title Case to title, album, artist, composer strings.

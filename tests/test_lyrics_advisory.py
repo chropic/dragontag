@@ -15,6 +15,11 @@ def test_lyrics_in_vorbis():
     assert out["LYRICS"] == "Some lyrics here"
 
 
+def test_ttml_in_vorbis():
+    out = TrackTags(lyrics_ttml="<tt>timed lyrics</tt>").to_vorbis(Separators())
+    assert out["LYRICS_TTML"] == "<tt>timed lyrics</tt>"
+
+
 def test_advisory_clean_in_vorbis():
     sep = Separators()
     t = TrackTags(title="test", advisory=0)

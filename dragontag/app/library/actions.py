@@ -50,54 +50,88 @@ def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
     """
     from ..tagging import lyrics_fetcher
     from ..tagging.advisory import is_explicit
-    from ..tagging.partial import write_lyrics
+    from ..tagging.partial import read_lyrics_bundle, write_lyrics
+    from ..config import settings
+    cfg = settings()
 
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
     items = [
-        (t.id, t.title, t.artist, t.album, Path(t.path))
+        (t.id, t.title, t.artist, t.album, t.duration, Path(t.path))
         for t in tracks if not t.protected and Path(t.path).exists()
     ]
     if ctx:
         ctx.progress(0, len(items))
 
     fetched_count = 0
-    for i, (track_id, title, artist, album, p) in enumerate(items, start=1):
+    skipped_existing = 0
+    for i, (track_id, title, artist, album, duration, p) in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
         try:
-            fetched = lyrics_fetcher.fetch(artist=artist, title=title, album=album)
+            already_present = False
+            if cfg.lyrics_skip_existing:
+                with filelock.path_lock(p):
+                    current_lyrics, current_ttml = read_lyrics_bundle(p)
+                already_present = bool(current_lyrics or current_ttml)
+                if already_present:
+                    skipped_existing += 1
+                    if ctx:
+                        ctx.log(f"Skipped {p.name} — lyrics already embedded")
+
+            fetched = None if already_present else lyrics_fetcher.fetch_result(
+                artist=artist, title=title, album=album, duration=duration
+            )
             if fetched:
-                advisory = 1 if is_explicit(fetched) else 0
+                advisory = 1 if is_explicit(fetched.text) else 0
                 # path_lock: in-place mutator — serialize against the ingest
                 # worker / organizer / revert on the same physical file.
+                written = False
                 with filelock.path_lock(p):
-                    write_lyrics(p, fetched, advisory)
-                fetched_count += 1
+                    if cfg.lyrics_skip_existing:
+                        current_lyrics, current_ttml = read_lyrics_bundle(p)
+                        if current_lyrics or current_ttml:
+                            skipped_existing += 1
+                        else:
+                            write_lyrics(p, fetched.text, advisory, fetched.ttml)
+                            written = True
+                    else:
+                        write_lyrics(p, fetched.text, advisory, fetched.ttml)
+                        written = True
+                if written:
+                    fetched_count += 1
                 # Keep the DB in sync so the dashboard counters update without
                 # requiring a full re-scan. The lyrics are already on disk, so a
                 # DB failure here is a recoverable cache miss (a re-scan rebuilds
                 # has_lyrics/advisory) — log it explicitly instead of letting it
                 # look like the embed itself failed.
-                try:
-                    with session() as s2:
-                        t = s2.get(Track, track_id)
-                        if t:
-                            t.has_lyrics = True
-                            t.advisory = advisory
-                            s2.add(t)
-                            s2.commit()
-                except Exception:
-                    log.exception(
-                        "fetch-lyrics: DB sync failed for %s (lyrics already written)", p
-                    )
+                if written:
+                    try:
+                        with session() as s2:
+                            t = s2.get(Track, track_id)
+                            if t:
+                                t.has_lyrics = True
+                                t.advisory = advisory
+                                s2.add(t)
+                                s2.commit()
+                    except Exception:
+                        log.exception(
+                            "fetch-lyrics: DB sync failed for %s (lyrics already written)", p
+                        )
         except Exception:
             log.exception("fetch-lyrics: failed for %s", p)
         if ctx:
             ctx.progress(i, len(items))
     if ctx:
-        ctx.log(f"Lyrics embedded for {fetched_count}/{len(items)} track(s)")
-    return {"processed": len(items), "fetched": fetched_count}
+        ctx.log(
+            f"Lyrics embedded for {fetched_count}/{len(items)} track(s)"
+            + (f"; skipped existing on {skipped_existing}" if skipped_existing else "")
+        )
+    return {
+        "processed": len(items),
+        "fetched": fetched_count,
+        "skipped_existing": skipped_existing,
+    }
 
 
 def fetch_covers_for_folder(folder_id: int, ctx=None) -> dict:
@@ -1527,7 +1561,7 @@ LIBRARY_ACTIONS: dict[str, tuple[str, str, Any]] = {
         fetch_covers_for_folder),
     "fetch_lyrics": (
         "Fetch lyrics",
-        "Fetch synced or plain-text lyrics from LRCLIB and embed them. Does not re-identify tracks.",
+        "Fetch the best enabled LiriQo lyric tier (with selected fallbacks) and embed it. Does not re-identify tracks.",
         fetch_lyrics_for_folder),
     "tag_advisories": (
         "Tag advisories",

@@ -213,20 +213,35 @@ def test_link_album_without_selection_is_error_toast(client, track):
 def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
     tid, p = track
 
+    from dragontag.app.tagging.lyrics_fetcher import LyricsResult
+
     monkeypatch.setattr(
-        "dragontag.app.tagging.lyrics_fetcher.fetch",
-        lambda *, artist, title, album: "[00:01.00]la la la",
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **kwargs: LyricsResult(
+            text="la la la",
+            provider="apple_music_liriqo",
+            sync_level="word",
+            ttml="<tt>timing</tt>",
+        ),
     )
     monkeypatch.setattr("dragontag.app.tagging.advisory.is_explicit", lambda text: False)
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda path: (None, None),
+    )
     written = {}
     monkeypatch.setattr(
         "dragontag.app.tagging.partial.write_lyrics",
-        lambda path, lyrics, advisory: written.update(path=path, lyrics=lyrics, advisory=advisory),
+        lambda path, lyrics, advisory, lyrics_ttml=None: written.update(
+            path=path, lyrics=lyrics, advisory=advisory, lyrics_ttml=lyrics_ttml
+        ),
     )
 
     resp = client.post(f"/library/tracks/{tid}/fetch-lyrics")
     assert resp.status_code == 303
     assert written["path"] == p
+    assert written["lyrics"] == "la la la"
+    assert written["lyrics_ttml"] == "<tt>timing</tt>"
     assert written["advisory"] == 0
 
     with session() as s:

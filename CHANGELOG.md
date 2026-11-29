@@ -4,12 +4,14 @@
 
 ## WIP - release readiness (2026-08-09)
 
-- LRCLIB Enhanced LRC word/syllable timing is preserved verbatim in `LYRICS`, the advisory classifier ignores both line and inline timestamps, and artist-folder cleanup preserves matching `.lrc` sidecars regardless of filesystem iteration order.
-- Backups are verified and atomically published under collision-safe names; missed schedules are recorded as skipped instead of replayed; and manual re-tag selections cannot run unattended.
+- Lyrics lookup prefers LiriQo's native word/character timing, stores lyrics in `LYRICS` and timing separately in `LYRICS_TTML` (plus ID3 `SYLT` on MP3/WAV); timestamp syntax does not affect advisory classification, and artist-folder cleanup preserves matching `.lrc` sidecars regardless of iteration order.
+- Full re-tags preserve embedded lyrics, timing, and advisory when no replacement is found; helper fetches honor skip-if-embedded, and folder/selected re-tags recheck protected tracks under the path lock.
+- Backups are verified and atomically published under collision-safe names; restore rejects unsafe or duplicate archive members and coordinates with active requests, job admission, and scheduler work. Missed schedules are recorded as skipped instead of replayed; manual re-tag selections cannot run unattended.
 - Skip + Delete now requires a locked full-content duplicate check. Durable change and MusicBrainz contribution audit records survive ordinary cleanup.
 - Readiness checks SQLite and storage mounts; lifecycle, webhook, destination-path, settings, folder-dependency, and bounded-queue hardening improve local release safety.
 - The global progress indicator now appears only while work is running, always has a readable fallback label, and no longer overlaps the Settings save control.
 - Every review card now places a confirmed Delete action beside Apply; it removes the reviewed audio and matching lyric sidecar under the file lock while preserving a skipped job audit.
+- SQLModel timestamp columns explicitly use naive UTC types, keeping database initialization and persistence compatible with current SQLModel releases.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 
@@ -37,9 +39,10 @@
 - **Agent guidance is vendor-neutral, current, and progressively disclosed.**
   Replaced the large tool-specific memory corpus with a concise root orientation,
   architecture map, engineering invariants, and project-specific frontend guide;
-  removed stale file/test inventories and the automatic vendor session hook.
+  removed stale inventories, Claude-specific instructions, and memory files while
+  retaining the startup hook and settings as operational tooling.
   (`AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/INVARIANTS.md`, `frontend/README.md`,
-  `README.md`, `.github/pull_request_template.md`, `.claude/`, `CLAUDE.md`)
+  `README.md`, `.github/pull_request_template.md`, `.claude/memory/`, `CLAUDE.md`)
 ### Added (review persistence and MusicBrainz contribution — 2026-08-08)
 - **No-match and album-mismatch reviews can prepare official MusicBrainz contributions.** Release
   and standalone drafts are validated, duplicate-checked in cancellable tracked tasks, frozen with

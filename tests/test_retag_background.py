@@ -4,6 +4,7 @@ the enqueue now runs as a background 'retag' task that _batch_guard ignores."""
 import time
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +12,7 @@ from sqlmodel import select
 
 from dragontag.app.db import session
 from dragontag.app.main import _batch_guard, app, require_auth
-from dragontag.app.models import Job, JobStatus
+from dragontag.app.models import Job, JobStatus, Track
 
 
 @pytest.fixture()
@@ -92,6 +93,178 @@ def test_htmx_request_gets_toast_without_redirect(client, tmp_path):
     )
     assert resp.status_code == 204
     assert "showToast" in resp.headers.get("HX-Trigger", "")
+
+
+def test_bulk_retag_skips_protected_track_even_without_scan_exclusion(tmp_path, monkeypatch):
+    from dragontag.app.ingest import bulk
+
+    source = tmp_path / "library"
+    p = source / "protected.wav"
+    _make_wav(p)
+    with session() as s:
+        s.add(Track(path=str(p), protected=True))
+        s.commit()
+
+    monkeypatch.setattr(
+        bulk, "settings",
+        lambda: SimpleNamespace(
+            scan_filter_patterns=[], scan_exclude_dirs=[], scan_exclude_files=[]
+        ),
+    )
+    monkeypatch.setattr(bulk, "submit", lambda _job_id, **_kwargs: None)
+
+    assert bulk.enqueue_folder(source) == 0
+    with session() as s:
+        jobs = s.exec(
+            select(Job).where(Job.kind == "ingest", Job.source_path == str(p))
+        ).all()
+    assert jobs == []
+
+
+def test_retag_selected_does_not_enqueue_protected_track(client, tmp_path, monkeypatch):
+    from dragontag.app import main as main_mod
+
+    p = tmp_path / "protected.flac"
+    p.write_bytes(b"audio")
+    with session() as s:
+        track = Track(path=str(p), protected=True)
+        s.add(track)
+        s.commit()
+        s.refresh(track)
+        track_id = track.id
+
+    monkeypatch.setattr(main_mod.pipeline, "submit", lambda _job_id: None)
+    response = client.post("/library/retag-selected", data={"track_ids": str(track_id)})
+    assert response.status_code == 303
+    with session() as s:
+        jobs = s.exec(
+            select(Job).where(Job.kind == "ingest", Job.source_path == str(p))
+        ).all()
+    assert jobs == []
+
+
+def test_worker_skips_job_protected_after_queueing(tmp_path, monkeypatch):
+    from dragontag.app.ingest import pipeline
+
+    p = tmp_path / "queued.wav"
+    _make_wav(p)
+    original = p.read_bytes()
+    with session() as s:
+        track = Track(path=str(p), protected=False)
+        job = Job(source_path=str(p), original_name=p.name)
+        s.add(track)
+        s.add(job)
+        s.commit()
+        s.refresh(track)
+        s.refresh(job)
+        track_id, job_id = track.id, job.id
+
+    with session() as s:
+        track = s.get(Track, track_id)
+        track.protected = True
+        s.add(track)
+        s.commit()
+
+    monkeypatch.setattr(pipeline.mbq, "search_candidates", lambda **_kwargs: [])
+    monkeypatch.setattr(pipeline.acid, "lookup", lambda *_args, **_kwargs: [])
+    pipeline.process(job_id)
+
+    with session() as s:
+        assert s.get(Job, job_id).status == JobStatus.skipped
+    assert p.read_bytes() == original
+
+
+def test_worker_stays_active_until_change_audit_is_written(tmp_path, monkeypatch):
+    from dragontag.app import notify
+    from dragontag.app.ingest import pipeline
+    from dragontag.app.tagging import partial
+    from dragontag.app.tagging.schema import TrackTags
+
+    p = tmp_path / "active.wav"
+    p.write_bytes(b"audio")
+    dest = tmp_path / "library" / "active.wav"
+    with session() as s:
+        job = Job(source_path=str(p), original_name=p.name, status=JobStatus.tagging)
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        job_id = job.id
+
+    monkeypatch.setattr(
+        pipeline,
+        "settings",
+        lambda: SimpleNamespace(
+            lyrics_enabled=False,
+            lyrics_skip_existing=True,
+            cover_min_overwrite_pixels=0,
+        ),
+    )
+    monkeypatch.setattr(pipeline.existing_tags, "read", lambda _path: {})
+    monkeypatch.setattr(partial, "read_lyrics_bundle", lambda _path: (None, None))
+    monkeypatch.setattr(pipeline.snapshot, "capture", lambda _path: {})
+    monkeypatch.setattr(pipeline, "write_tags", lambda *_args: None)
+    monkeypatch.setattr(pipeline, "_pick_library_folder", lambda: tmp_path / "library")
+    monkeypatch.setattr(
+        pipeline, "build_destination", lambda *_args, **_kwargs: dest
+    )
+    monkeypatch.setattr(
+        pipeline, "move", lambda *_args, **_kwargs: SimpleNamespace(moved=True, conflict=False)
+    )
+    monkeypatch.setattr(pipeline, "move_lyric_sidecar", lambda *_args: None)
+    monkeypatch.setattr(pipeline, "write_cover_jpg", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        pipeline, "_upsert_track", lambda *_args, **_kwargs: SimpleNamespace(id=None)
+    )
+    monkeypatch.setattr(notify, "post_done", lambda *_args: None)
+
+    def check_audit_order(s, job, **_kwargs):
+        assert job.status == JobStatus.moving
+        with session() as check:
+            assert check.get(Job, job_id).status == JobStatus.moving
+
+    monkeypatch.setattr(pipeline, "_record_change", check_audit_order)
+
+    with session() as s:
+        job = s.get(Job, job_id)
+        pipeline._commit_tag_path(
+            s,
+            job,
+            p,
+            TrackTags(title="Active", cover_bytes=b"art"),
+            score=1.0,
+        )
+        assert job.status == JobStatus.done
+
+
+def test_commit_rechecks_protection_before_tag_write(tmp_path, monkeypatch):
+    from dragontag.app.ingest import pipeline
+    from dragontag.app.tagging import partial
+    from dragontag.app.tagging.schema import TrackTags
+
+    p = tmp_path / "protected.flac"
+    p.write_bytes(b"original")
+    with session() as s:
+        s.add(Track(path=str(p), protected=True))
+        job = Job(source_path=str(p), original_name=p.name, status=JobStatus.tagging)
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        job_id = job.id
+
+    monkeypatch.setattr(pipeline.existing_tags, "read", lambda _path: {})
+    monkeypatch.setattr(partial, "read_lyrics_bundle", lambda _path: (None, None))
+    monkeypatch.setattr(pipeline, "_should_fetch_lyrics", lambda **_kwargs: False)
+    writes = []
+    monkeypatch.setattr(pipeline, "write_tags", lambda *args: writes.append(args))
+
+    with session() as s:
+        job = s.get(Job, job_id)
+        pipeline._commit_tag_path(
+            s, job, p, TrackTags(title="replacement", cover_bytes=b"art"), score=1.0
+        )
+        assert job.status == JobStatus.skipped
+    assert writes == []
+    assert p.read_bytes() == b"original"
 
 
 def test_batch_guard_ignores_running_retag():

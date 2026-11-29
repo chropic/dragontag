@@ -16,6 +16,7 @@ Routes are grouped:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -41,7 +42,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import auth, logsetup, scheduler, tasks
 from . import __version__
-from .config import env, settings, store
+from .config import LYRICS_FALLBACK_OPTIONS, env, settings, store
 from .db import dashboard_stats, session
 from .identify import musicbrainz as mbq
 from .ingest import pipeline, uploads, watcher
@@ -206,6 +207,62 @@ _allowed_hosts = [host.strip() for host in env().allowed_hosts.split(",") if hos
 # cannot be predicted from inside the image. The deployment variable remains
 # an explicit allowlist when the operator knows the public host.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts or ["*"])
+
+
+class _RestoreRequestGate:
+    """Drain in-flight HTTP handlers before restore replaces shared state."""
+
+    def __init__(self) -> None:
+        self._condition = asyncio.Condition()
+        self._active_requests = 0
+        self._waiting_restores = 0
+        self._restoring = False
+
+    async def enter_request(self) -> None:
+        async with self._condition:
+            await self._condition.wait_for(
+                lambda: not self._restoring and self._waiting_restores == 0
+            )
+            self._active_requests += 1
+
+    async def exit_request(self) -> None:
+        async with self._condition:
+            self._active_requests -= 1
+            self._condition.notify_all()
+
+    async def enter_restore(self) -> None:
+        async with self._condition:
+            self._waiting_restores += 1
+            try:
+                await self._condition.wait_for(
+                    lambda: not self._restoring and self._active_requests == 0
+                )
+                self._restoring = True
+            finally:
+                self._waiting_restores -= 1
+                self._condition.notify_all()
+
+    async def exit_restore(self) -> None:
+        async with self._condition:
+            self._restoring = False
+            self._condition.notify_all()
+
+
+_restore_request_gate = _RestoreRequestGate()
+
+
+# Gate all HTTP handlers: restore replaces the database and settings singleton,
+# so reads and synchronous mutations must finish before the swap.
+@app.middleware("http")
+async def _gate_restore_requests(request: Request, call_next):
+    is_restore = request.method == "POST" and request.url.path == "/backup/restore"
+    if is_restore:
+        return await call_next(request)
+    await _restore_request_gate.enter_request()
+    try:
+        return await call_next(request)
+    finally:
+        await asyncio.shield(_restore_request_gate.exit_request())
 
 # Cookie-signing secret comes from the session-secret Docker secret. The
 # middleware itself implements signed but unencrypted cookies — fine for
@@ -2205,6 +2262,7 @@ def settings_page(request: Request, _: None = Depends(require_auth), saved: str 
             "tz_env_locked": bool(tz_env),
             "tz_current": tz_env or settings().timezone or "UTC",
             "tz_choices": _TIMEZONE_CHOICES,
+            "lyrics_fallback_options": LYRICS_FALLBACK_OPTIONS,
         }
     )
 
@@ -2215,6 +2273,11 @@ def settings_update(
     _: None = Depends(require_auth),
     acoustid_enabled: str | None = Form(None),
     lyrics_enabled: str | None = Form(None),
+    lyrics_fetch_native: str | None = Form(None),
+    lyrics_fetch_synced: str | None = Form(None),
+    lyrics_fetch_unsynced: str | None = Form(None),
+    lyrics_fallback_providers: list[str] = Form(default=[]),
+    lyrics_skip_existing: str | None = Form(None),
     dry_run: str | None = Form(None),
     format_title_case: str | None = Form(None),
     format_fix_qualifiers: str | None = Form(None),
@@ -2268,14 +2331,18 @@ def settings_update(
 ):
     """Persist a settings patch from the UI form.
 
-    Unchecked checkboxes don't send a value at all, so ``acoustid_enabled``
-    and ``watcher_enabled`` arrive as ``None`` when off (hence the ``bool(...)``
-    coercion). Separators are merged on top of the existing dict so untouched
-    keys keep their defaults.
+    Unchecked checkboxes don't send a value at all, so checkbox fields arrive
+    as ``None`` when off (hence the ``bool(...)`` coercion). Separators are
+    merged on top of the existing dict so untouched keys keep their defaults.
     """
     patch = {
         "acoustid_enabled": bool(acoustid_enabled),
         "lyrics_enabled": bool(lyrics_enabled),
+        "lyrics_fetch_native": bool(lyrics_fetch_native),
+        "lyrics_fetch_synced": bool(lyrics_fetch_synced),
+        "lyrics_fetch_unsynced": bool(lyrics_fetch_unsynced),
+        "lyrics_fallback_providers": lyrics_fallback_providers,
+        "lyrics_skip_existing": bool(lyrics_skip_existing),
         "dry_run": bool(dry_run),
         "format_title_case": bool(format_title_case),
         "format_fix_qualifiers": bool(format_fix_qualifiers),
@@ -2699,7 +2766,6 @@ def library_retag_selected(
     When ``select_all_folder`` is set the entire folder is enqueued,
     bypassing the per-page checkbox selection.
     """
-    queued = 0
     with session() as s:
         if select_all_folder.strip().isdigit():
             fid = int(select_all_folder)
@@ -2711,23 +2777,34 @@ def library_retag_selected(
         else:
             ids_to_process = track_ids
 
-        for tid in ids_to_process:
+    from .library.filelock import path_lock
+    queued = 0
+    for tid in ids_to_process:
+        with session() as s:
             track = s.get(Track, tid)
-            if not track or track.protected:
+            if not track:
                 continue
-            p = Path(track.path)
-            if not p.exists():
-                continue
-            # Per-request dry-run only — never mutates the global setting.
-            # requeue_reviews: this is an explicit re-tag (like bulk/batch),
-            # so a track whose previous run is stuck in needs_review must be
-            # reset to queued and actually reprocessed — without it the dedup
-            # hit is counted as "queued" but silently skipped by process().
-            job = pipeline.enqueue(
-                p, dry_run=bool(dry_run), requeue_reviews=True, manual_selection=True
-            )
-            pipeline.submit(job.id)
-            queued += 1
+            path_str = track.path
+            p = Path(path_str)
+        with path_lock(p):
+            with session() as s:
+                track = s.get(Track, tid)
+                if not track or track.protected or track.path != path_str:
+                    continue
+                p = Path(track.path)
+                if not p.exists():
+                    continue
+                # Per-request dry-run only; never mutates global settings.
+                # Explicit re-tagging requeues needs_review jobs instead of
+                # counting a dedup hit that the worker will refuse to process.
+                job = pipeline.enqueue(
+                    p,
+                    dry_run=bool(dry_run),
+                    requeue_reviews=True,
+                    manual_selection=True,
+                )
+                pipeline.submit(job.id)
+                queued += 1
     return _toast_response("/library", f"Queued {queued} track(s) for re-tagging.")
 
 
@@ -2791,7 +2868,7 @@ def _existing_albums() -> list[dict[str, Any]]:
 @app.get("/library/tracks/{track_id}/edit", response_class=HTMLResponse)
 def library_track_edit_modal(track_id: int, request: Request, _: None = Depends(require_auth)):
     """HTMX partial: the per-track edit menu (manual tags, MB/AcoustID pull,
-    protect-from-overwrite, LRCLIB lyrics, link-to-album) opened by clicking
+    protect-from-overwrite, synced lyrics, link-to-album) opened by clicking
     a track title."""
     with session() as s:
         track = s.get(Track, track_id)
@@ -2934,20 +3011,32 @@ def library_track_protect_toggle(track_id: int, request: Request, _: None = Depe
     """Toggle overwrite protection for one track.
 
     Sets ``Track.protected`` (so library batch actions in actions.py skip it)
-    and mirrors the path into ``scan_exclude_files`` (so the scanner, watcher
-    and bulk re-tag enqueue — which already honor that list — skip it too).
+    and mirrors the path into ``scan_exclude_files`` for scanner/watcher filtering.
+    Bulk and selected re-tag also check ``Track.protected`` directly, so the capped
+    filter list is not their only guard.
     """
-    with session() as s:
-        track = s.get(Track, track_id)
-        if not track:
-            raise HTTPException(404)
-        track.protected = not track.protected
-        s.add(track)
-        s.commit()
-        now_protected = track.protected
-        path_str = track.path
-        folder_id = track.library_folder_id
-
+    from .library.filelock import path_lock
+    while True:
+        with session() as s:
+            track = s.get(Track, track_id)
+            if not track:
+                raise HTTPException(404)
+            path_str = track.path
+            p = Path(path_str)
+        with path_lock(p):
+            with session() as s:
+                track = s.get(Track, track_id)
+                if not track:
+                    raise HTTPException(404)
+                if track.path != path_str:
+                    continue
+                track.protected = not track.protected
+                s.add(track)
+                s.commit()
+                now_protected = track.protected
+                path_str = track.path
+                folder_id = track.library_folder_id
+            break
     if now_protected:
         def _add(cur):
             excluded = list(cur.scan_exclude_files)
@@ -3075,7 +3164,7 @@ def library_track_fetch_lyrics(
     _: None = Depends(require_auth),
     next: str = Form(default=""),
 ):
-    """Fetch synced/plain lyrics from LRCLIB for this one track.
+    """Fetch the best configured lyrics for this one track.
 
     ``next`` optionally overrides the redirect target so pages other than the
     Library (the Completions page's per-row button) return to themselves;
@@ -3083,7 +3172,9 @@ def library_track_fetch_lyrics(
     """
     from .tagging import lyrics_fetcher
     from .tagging.advisory import is_explicit
-    from .tagging.partial import write_lyrics
+    from .tagging.partial import read_lyrics_bundle, write_lyrics
+    from .library.filelock import path_lock
+    from .config import settings as user_settings
 
     with session() as s:
         track = s.get(Track, track_id)
@@ -3091,18 +3182,41 @@ def library_track_fetch_lyrics(
             raise HTTPException(404)
         p = Path(track.path)
         folder_id = track.library_folder_id
-        title, artist, album = track.title, track.artist, track.album
+        title, artist, album, duration = (
+            track.title, track.artist, track.album, track.duration
+        )
 
     back = next if next.startswith("/") and not next.startswith("//") else ""
     if not p.exists():
         return _toast_response(back or "/library", f"{p.name}: file not found on disk.", "error")
-    fetched = lyrics_fetcher.fetch(artist=artist, title=title, album=album)
+    cfg = user_settings()
+    if cfg.lyrics_skip_existing:
+        with path_lock(p):
+            current_lyrics, current_ttml = read_lyrics_bundle(p)
+        if current_lyrics or current_ttml:
+            return _toast_response(
+                back or f"/library?folder_id={folder_id or ''}",
+                f"Lyrics already embedded in {p.name}; left unchanged.",
+            )
+    fetched = lyrics_fetcher.fetch_result(
+        artist=artist, title=title, album=album, duration=duration
+    )
     if not fetched:
-        return _toast_response(back or f"/library?folder_id={folder_id or ''}", "No lyrics found on LRCLIB.", "error")
-    advisory = 1 if is_explicit(fetched) else 0
-    from .library.filelock import path_lock
+        return _toast_response(
+            back or f"/library?folder_id={folder_id or ''}",
+            "No lyrics found from the configured providers.",
+            "error",
+        )
+    advisory = 1 if is_explicit(fetched.text) else 0
     with path_lock(p):
-        write_lyrics(p, fetched, advisory)
+        if cfg.lyrics_skip_existing:
+            current_lyrics, current_ttml = read_lyrics_bundle(p)
+            if current_lyrics or current_ttml:
+                return _toast_response(
+                    back or f"/library?folder_id={folder_id or ''}",
+                    f"Lyrics were embedded in {p.name} during lookup; left unchanged.",
+                )
+        write_lyrics(p, fetched.text, advisory, fetched.ttml)
     with session() as s:
         track = s.get(Track, track_id)
         if track:
@@ -3110,7 +3224,10 @@ def library_track_fetch_lyrics(
             track.advisory = advisory
             s.add(track)
             s.commit()
-    return _toast_response(back or f"/library?folder_id={folder_id or ''}", f"Lyrics fetched for {p.name}.")
+    return _toast_response(
+        back or f"/library?folder_id={folder_id or ''}",
+        f"Lyrics fetched from {fetched.provider} ({fetched.sync_level}) for {p.name}.",
+    )
 
 
 @app.post("/library/fetch-lyrics")
@@ -3753,7 +3870,7 @@ async def backup_restore(
     _: None = Depends(require_auth),
     bundle: UploadFile = File(...),
 ):
-    from .backup import restore_bundle
+    from .backup import operation_lock, restore_bundle
 
     # Refuse while jobs are in flight — the restore swaps the DB underneath them.
     with session() as s:
@@ -3782,7 +3899,21 @@ async def backup_restore(
                 )
             f.write(chunk)
     try:
-        message = restore_bundle(tmp_path)
+        await _restore_request_gate.enter_restore()
+        try:
+            # Recheck under both gates to close races with jobs and direct mutations.
+            with operation_lock():
+                with session() as s:
+                    active = s.exec(select(func.count(Job.id)).where(
+                        Job.status.in_(list(_ACTIVE_JOB_STATUSES))
+                    )).one() or 0
+                if active:
+                    return _toast_response(
+                        "/settings", f"Refusing to restore while {active} job(s) are active.", "error"
+                    )
+                message = restore_bundle(tmp_path)
+        finally:
+            await asyncio.shield(_restore_request_gate.exit_restore())
     except ValueError as e:
         return _toast_response("/settings", f"Restore refused: {e}", "error")
     finally:

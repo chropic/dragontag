@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>{% block title %}dragontag{% endblock %}</title>
+  <title>{% block title %}Overview{% endblock %} · dragontag</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
   <!-- All front-end assets are self-hosted (no CDN) so the UI works on an
        air-gapped / network-restricted box. Rebuild app.css via frontend/build_css.sh. -->
@@ -14,8 +14,8 @@
     [x-cloak] { display: none !important; }
     :root {
       color-scheme: dark;
-      --canvas: #0B0D0B; --surface: #151915; --text: #E8EEE8; --muted: #A6B0A6;
-      --accent: #C7F0C7; --warning: #F2C879; --danger: #FFB4B4; --boundary: #657065;
+      --canvas: #000; --surface: #161616; --text: #eee; --muted: #aaa;
+      --accent: #C7F0C7; --warning: #F2C879; --danger: #FFB4B4; --boundary: #707070;
     }
     body { background: var(--canvas); color: var(--text); }
     input, textarea, select { color: var(--text); }
@@ -23,14 +23,15 @@
     input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
     [class~="text-[#5a5a5a]"], [class~="text-[#4a4a4a]"], [class~="text-[#3a3a3a]"],
     [class~="text-[#6a6a6a]"], [class~="text-[#777]"] { color: var(--muted) !important; }
-    [class~="border-[#242424]"], [class~="border-[#2a2a2a]"], [class~="border-[#1f1f1f]"] { border-color: #465046 !important; }
+    [class~="border-[#242424]"], [class~="border-[#2a2a2a]"], [class~="border-[#1f1f1f]"] { border-color: #404040 !important; }
+    [class~="bg-[#151915]"], [class~="bg-[#101410]"], [class~="bg-[#0c0e0c]"] { background-color: var(--surface); }
     :focus-visible { outline: 2px solid var(--accent) !important; outline-offset: 2px !important; }
     .dt-shell { min-height: 100vh; display: flex; }
     .dt-sidebar { display: none; }
     .dt-content { min-width: 0; flex: 1; }
     .dt-topbar { min-height: 3.5rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .5rem 1rem; border-bottom: 1px solid #465046; }
     .dt-mobile-menu { width: 100%; }
-    .dt-mobile-menu > summary, .dt-shortcuts > summary { min-height: 2.75rem; display: flex; align-items: center; padding: 0 .75rem; border: 1px solid var(--boundary); cursor: pointer; color: var(--text); }
+    .dt-mobile-menu > summary { min-height: 2.75rem; display: flex; align-items: center; padding: 0 .75rem; border: 1px solid var(--boundary); cursor: pointer; color: var(--text); }
     .dt-mobile-menu nav { padding: .75rem; border: 1px solid var(--boundary); background: var(--surface); }
     .dt-nav-group { margin: 1.25rem 0; }
     .dt-nav-group h2 { margin: 0 0 .5rem; color: var(--muted); font-size: .75rem; font-weight: 400; }
@@ -40,10 +41,12 @@
     .dt-sidebar-footer { border-top: 1px solid #465046; padding-top: 1rem; }
     .dt-sidebar-footer a, .dt-sidebar-footer button { display: block; width: 100%; min-height: 2.75rem; text-align: left; }
     .dt-progress { padding: .6rem 1rem; border-bottom: 1px solid #465046; background: var(--surface); }
-    .dt-progress-meter { height: .25rem; background: #343b34; }
+    .dt-progress-wrap { position: sticky; top: 0; z-index: 20; }
+    .dt-progress-meter { height: .25rem; background: #383838; }
     .dt-progress-meter > span { display: block; height: 100%; background: var(--accent); }
+    .dt-notices { position: fixed; z-index: 40; right: 1rem; bottom: 1rem; width: min(26rem, calc(100% - 2rem)); max-height: 50vh; overflow: auto; overflow-wrap: anywhere; }
     @media (min-width: 64rem) {
-      .dt-sidebar { display: flex; width: 14rem; flex: 0 0 14rem; flex-direction: column; padding: 1.25rem .75rem; border-right: 1px solid #465046; }
+      .dt-sidebar { position: sticky; top: 0; align-self: flex-start; height: 100dvh; overflow-y: auto; display: flex; width: 14rem; flex: 0 0 14rem; flex-direction: column; padding: 1.25rem .75rem; border-right: 1px solid #465046; }
       .dt-topbar { display: none; }
       .dt-sidebar nav { flex: 1; }
     }
@@ -59,48 +62,14 @@
   </style>
   <script defer src="/static/vendor/alpine.min.js"></script>
 </head>
-<body class="font-mono min-h-screen" x-data="toastManager()" x-init="init()">
-  <script>
-    window.dtKeys = (() => {
-      const handlers = [];
-      const goTo = { o: '/', t: '/library', r: '/queue?view=review', a: '/queue', c: '/changes', h: '/completions', s: '/settings', p: '/schedule', i: '/import' };
-      let gPending = false, gTimer = null;
-      const enabled = () => localStorage.getItem('dt.shortcuts.enabled') === 'true';
-      const isTyping = el => !!el && (el.matches('input,textarea,select,[contenteditable=true]') || el.isContentEditable);
-      document.addEventListener('keydown', (e) => {
-        if (!enabled() || e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-        if (isTyping(e.target) || document.querySelector('dialog[open]')) return;
-        if (gPending) {
-          gPending = false;
-          clearTimeout(gTimer);
-          const dest = goTo[e.key.toLowerCase()];
-          if (dest) { e.preventDefault(); window.location.href = dest; }
-          return;
-        }
-        if (e.key === '/') {
-          const search = document.querySelector('[data-dt-search]');
-          if (search) { e.preventDefault(); search.focus(); search.select && search.select(); }
-        }
-        if (e.key === 'g') {
-          gPending = true;
-          gTimer = setTimeout(() => { gPending = false; }, 1500);
-          return;
-        }
-        for (const h of handlers) {
-          if (h.key === ' ' || h.key === 'Enter') continue;
-          if (h.key.toLowerCase() === e.key.toLowerCase()) { e.preventDefault(); h.fn(e); return; }
-        }
-      });
-      return { register(key, fn) { handlers.push({ key, fn }); } };
-    })();
-  </script>
+<body id="page-top" class="font-mono min-h-screen" x-data="toastManager()">
 
   {% set nav_groups = [
     ('', [('/', 'overview', 'Overview'), ('/library', 'tracks', 'Tracks'), ('/completions', 'health', 'Library Health'), ('/library/tools', 'tools', 'Library Tools')]),
     ('Work', [('/import', 'import', 'Import'), ('/queue?view=review', 'review', 'Review'), ('/queue', 'activity', 'Activity'), ('/changes', 'changes', 'Change History')]),
     ('System', [('/schedule', 'schedule', 'Schedules'), ('/settings', 'settings', 'Settings'), ('/docs', 'docs', 'Help')]),
   ] %}
-  {% macro nav_contents(groups, active_page, suffix) %}
+  {% macro nav_contents(groups, active_page) %}
     {% for group, links in groups %}
       <div class="dt-nav-group">
         {% if group %}<h2>{{ group }}</h2>{% endif %}
@@ -110,35 +79,25 @@
       </div>
     {% endfor %}
     <div class="dt-sidebar-footer">
-      <a class="dt-nav-link" href="/docs#keyboard-shortcuts">Keyboard shortcuts guide</a>
-      <details class="dt-shortcuts">
-        <summary>Shortcut preference</summary>
-        <label class="flex items-start gap-2 p-2 text-sm">
-          <input type="checkbox" data-shortcut-pref id="dt-shortcuts-enabled-{{ suffix }}">
-          <span>Enable terminal shortcuts in this browser (off by default)</span>
-        </label>
-        <p class="px-2 pb-2 text-xs text-[#A6B0A6]">When enabled: / focuses search; g then a destination letter navigates. Native Enter, Space, and Escape keep their normal behavior.</p>
-      </details>
       <form action="/logout" method="post" class="mt-2">
         <button class="dt-nav-link">Sign out</button>
       </form>
     </div>
   {% endmacro %}
-  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-[#151915] focus:p-3">Skip to main content</a>
   <div class="dt-shell">
     <aside class="dt-sidebar" aria-label="Primary navigation">
       <a href="/" class="mb-5 flex min-h-11 items-center gap-2 px-2 font-bold text-lg"><span class="text-[#C7F0C7]">█</span>dragontag</a>
-      <nav>{{ nav_contents(nav_groups, active_page, 'sidebar') }}</nav>
+      <nav>{{ nav_contents(nav_groups, active_page) }}</nav>
     </aside>
     <div class="dt-content">
       <header class="dt-topbar">
         <a href="/" class="flex min-h-11 items-center gap-2 font-bold"><span class="text-[#C7F0C7]">█</span>dragontag</a>
         <details class="dt-mobile-menu">
           <summary aria-label="Menu">Menu</summary>
-          <nav aria-label="Primary navigation">{{ nav_contents(nav_groups, active_page, 'menu') }}</nav>
+          <nav aria-label="Primary navigation">{{ nav_contents(nav_groups, active_page) }}</nav>
         </details>
       </header>
-      <div x-data="progressBar()" x-init="init()">
+      <div class="dt-progress-wrap" x-data="progressBar()">
       <div x-show="active || stale" x-cloak class="dt-progress">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <span class="font-semibold" x-text="stopRequested ? 'Stop requested' : stale ? 'Status unavailable' : percent === null ? 'Running' : 'Running · ' + percent + '%'"></span>
@@ -155,7 +114,7 @@
       </div>
       <main id="main-content" tabindex="-1" class="w-full p-4 md:p-6">
         {% if request.query_params.get('dt_toast') %}
-        <div class="mb-4 border border-[#657065] bg-[#151915] p-3"
+        <div id="redirect-notice" class="mb-4 border border-[#707070] bg-[#161616] p-3"
              role="{{ 'alert' if request.query_params.get('dt_level') == 'error' else 'status' }}">
           {{ request.query_params.get('dt_toast') }}
           {% set notice_job = request.query_params.get('dt_job', '') %}
@@ -165,12 +124,15 @@
         {% endif %}
         {% block content %}{% endblock %}
       </main>
+      <footer class="p-4 text-right md:p-6">
+        <a class="inline-flex min-h-11 items-center border border-[#707070] px-3" href="#page-top">↑ Back to top</a>
+      </footer>
     </div>
   </div>
 
-  <div class="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4" aria-live="off">
+  <div class="dt-notices flex flex-col gap-2">
     <template x-for="t in toasts" :key="t.id">
-      <div class="border bg-[#151915] px-4 py-2 text-sm"
+      <div class="border bg-[#161616] px-4 py-2 text-sm"
            :class="{
              'border-[#C7F0C7] text-[#E8EEE8]': t.level === 'success',
              'border-[#FFB4B4] text-[#FFB4B4]': t.level === 'error',
@@ -200,6 +162,12 @@
           // params; the server renders the notice above.
           const params = new URLSearchParams(window.location.search);
           if (params.has('dt_toast')) {
+            if (params.get('dt_level') !== 'error') {
+              const job = params.get('dt_job') || '';
+              this.addToast({ message: params.get('dt_toast'), level: params.get('dt_level'),
+                job_id: /^\d+$/.test(job) ? job : null });
+              document.getElementById('redirect-notice')?.remove();
+            }
             params.delete('dt_toast'); params.delete('dt_level'); params.delete('dt_job');
             const qs = params.toString();
             history.replaceState(history.state, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
@@ -216,7 +184,7 @@
           const id = this._nextId++;
           const jobId = (detail.job_id === undefined) ? null : detail.job_id;
           this.toasts.push({ id, message: detail.message, level, jobId });
-          if (level !== 'error') setTimeout(() => this.dismiss(id), 8000);
+          if (level !== 'error') setTimeout(() => this.dismiss(id), 10000);
         },
         dismiss(id) {
           this.toasts = this.toasts.filter(t => t.id !== id);
@@ -237,6 +205,7 @@
         announcement: '',
         timer: null,
         polling: false,
+        queued: 0,
         init() {
           this.poll();
           document.addEventListener('visibilitychange', () => {
@@ -254,10 +223,21 @@
             if (!r.ok) throw new Error('Progress request failed');
             const d = await r.json();
             const wasActive = this.active;
+            if (d.queued > this.queued) this.$dispatch('showToast', {
+              message: `${d.queued} queued ${d.queued === 1 ? 'job' : 'jobs'}. Check Activity for details.`,
+              level: 'info',
+            });
+            this.queued = d.queued;
             this.stale = false;
             this.active = !!d.active;
             if (!this.active) {
-              if (wasActive) this.announcement = 'Background work ended. Check Activity for the outcome.';
+              if (wasActive) {
+                this.announcement = '';
+                this.$dispatch('showToast', {
+                  message: 'Background work ended. Check Activity for the outcome.',
+                  level: 'info',
+                });
+              }
               this.percent = null; this.stoppable = false; this.jobId = null; this.display = '';
               this.stopRequested = false; this.stopFailed = false;
             } else {
@@ -272,7 +252,6 @@
               const parts = [d.label || 'Background task'];
               if (d.total) parts[0] += ` (${d.current || 0}/${d.total})`;
               if (d.item) parts.push(d.item);
-              if (d.queued) parts.push(`${d.queued} queued`);
               this.display = parts.join(' · ');
               if (!wasActive) this.announcement = 'Background work is running.';
             }
@@ -304,15 +283,6 @@
         }
       }
     }
-    document.addEventListener('DOMContentLoaded', () => {
-      document.querySelectorAll('[data-shortcut-pref]').forEach(pref => {
-        pref.checked = localStorage.getItem('dt.shortcuts.enabled') === 'true';
-        pref.addEventListener('change', () => {
-          localStorage.setItem('dt.shortcuts.enabled', String(pref.checked));
-          document.querySelectorAll('[data-shortcut-pref]').forEach(other => { other.checked = pref.checked; });
-        });
-      });
-    });
   </script>
 </body>
 </html>

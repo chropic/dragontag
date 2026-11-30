@@ -644,16 +644,20 @@ def import_page(request: Request, _: None = Depends(require_auth)):
 
 
 @app.post("/upload")
-async def upload(request: Request, _: None = Depends(require_auth), files: list[UploadFile] = []):
+async def upload(
+    request: Request, _: None = Depends(require_auth), files: list[UploadFile] = [],
+    return_to: str = Form("/import"),
+):
+    back = "/" if return_to == "/" else "/import"
     job_ids, errors = await uploads.save_uploads(files)
     n = len(job_ids)
     if not n and not errors:
-        return _action_response(request, "/import", "No files selected.", "error")
+        return _action_response(request, back, "No files selected.", "error")
     msg = f"Queued {n} file(s)." if n else ""
     if errors:
         msg = (msg + " " if msg else "") + f"Rejected {len(errors)}: {errors[0]}" + (" …" if len(errors) > 1 else "")
     return _action_response(
-        request, "/import", msg, "error" if errors and not n else "success",
+        request, back, msg, "error" if errors and not n else "success",
         job_ids[0] if job_ids else None,
     )
 

@@ -3,18 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>dragontag | Sign in</title>
+  <title>Sign In · dragontag</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/fonts/fonts.css">
   <link rel="stylesheet" href="/static/app.css">
   <style>
     :root {
       color-scheme: dark;
-      --canvas: #0B0D0B;
-      --surface: #151915;
-      --text: #E8EEE8;
-      --muted: #A6B0A6;
-      --boundary: #657065;
+      --canvas: #000;
+      --text: #eee;
+      --muted: #aaa;
+      --boundary: #707070;
       --accent: #C7F0C7;
     }
     body { background: var(--canvas); color: var(--text); }
@@ -24,9 +23,9 @@
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   </style>
 </head>
-<body class="min-h-screen bg-black p-4 font-mono text-white">
+<body id="page-top" class="min-h-screen bg-black p-4 font-mono text-white">
   <main class="mx-auto flex min-h-[calc(100vh-2rem)] w-full max-w-md items-center">
-    <form method="post" action="/login" class="w-full space-y-5 border border-[#657065] bg-[#151915] p-6">
+    <form method="post" action="/login" class="w-full space-y-5 border border-[#707070] bg-[#161616] p-6">
       <header class="space-y-2">
         <p class="text-xl font-bold"><span class="text-[#C7F0C7]">█</span> dragontag</p>
         <h1 class="text-base text-[#A6B0A6]">Sign in</h1>
@@ -46,8 +45,9 @@
         <input id="password" name="password" type="password" autocomplete="current-password" required
                class="mt-1 w-full px-3" placeholder="Password">
       </div>
-      <button type="submit" class="w-full border border-[#657065] px-4 text-base hover:bg-[#242a24]">Sign in</button>
+      <button type="submit" class="w-full border border-[#707070] px-4 text-base hover:bg-[#242424]">Sign in</button>
     </form>
   </main>
+  <footer class="mt-4 text-center"><a class="inline-flex min-h-11 items-center underline" href="#page-top">↑ Back to top</a></footer>
 </body>
 </html>

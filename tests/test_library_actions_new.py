@@ -110,4 +110,7 @@ def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
     assert 'action="/library/cleanup"' in response.text
     assert 'action="/library/scan"' in response.text
     assert 'name="return_to" value="/library/tools"' in response.text
+    helpers = response.text.split('aria-labelledby="helpers-heading"', 1)[1].split("</section>", 1)[0]
+    assert 'action="/library/repair-ttml"' in helpers
+    assert "Repair TTML in all libraries" in helpers
     assert "Audio and non-empty folders are kept." in response.text

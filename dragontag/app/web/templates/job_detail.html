@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Job #{{ job.id }}{% endblock %}
+{% block title %}Job #{{ job.id }}: {{ job.original_name }}{% endblock %}
 {% block content %}
 {% set can_requeue = job.kind == "ingest" and job.status.value in ("done", "error", "skipped") %}
 <section class="mx-auto max-w-5xl space-y-4">
@@ -55,13 +55,4 @@
   {% endif %}
 </section>
 
-<script>
-  // Escape returns to Activity.
-  {% if can_requeue %}
-  dtKeys.register('r', () => {
-    const btn = document.querySelector('form[action$="/requeue"] button');
-    if (btn) btn.click();
-  });
-  {% endif %}
-</script>
 {% endblock %}

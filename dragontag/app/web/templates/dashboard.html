@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Overview{% endblock %}
+{% block title %}Overview{% endblock %}
 {% block content %}
 <section class="space-y-5">
   <header class="flex flex-wrap items-baseline justify-between gap-2">
@@ -15,10 +15,47 @@
     <p class="mb-3 text-xs text-[#8a8a8a]">Searches the default library folder. Choose another folder from Tracks.</p>
     <form method="get" action="/library" class="flex flex-wrap gap-2">
       <label class="sr-only" for="overview-track-query">Track, artist, or album</label>
-      <input id="overview-track-query" type="search" name="q" data-dt-search placeholder="Track, artist, or album"
+      <input id="overview-track-query" type="search" name="q" placeholder="Track, artist, or album"
              class="min-w-0 flex-1 bg-black border border-[#2a2a2a] px-3 py-2 text-sm text-white">
       <button class="min-h-11 border border-[#335533] px-4 text-sm text-[#c7f0c7] hover:border-[#c7f0c7]">Search tracks</button>
     </form>
+  </section>
+
+  <section class="dt-panel border-dashed p-4" aria-labelledby="overview-drop-heading">
+    <h2 id="overview-drop-heading" class="font-bold">Drag and tag</h2>
+    <p class="mt-2 text-sm text-[#aaa]">Drop audio files anywhere on this page to queue tagging, or choose files below. Supports FLAC, MP3, WAV, M4A, and MP4.</p>
+    <form id="overview-upload" method="post" action="/upload" enctype="multipart/form-data" class="mt-3 flex flex-wrap items-center gap-3">
+      <input type="hidden" name="return_to" value="/">
+      <label class="sr-only" for="overview-files">Audio files</label>
+      <input id="overview-files" class="min-w-0 max-w-full" type="file" name="files" accept=".flac,.mp3,.wav,.m4a,.mp4" multiple required>
+      <button class="min-h-11 border border-[#707070] px-3">Upload and tag</button>
+    </form>
+    <script>
+      const uploadForm = document.getElementById('overview-upload');
+      const uploadFiles = document.getElementById('overview-files');
+      const uploadButton = uploadForm.querySelector('button');
+      uploadForm.addEventListener('submit', event => {
+        if (uploadButton.disabled) event.preventDefault();
+        uploadButton.disabled = true;
+        uploadButton.textContent = 'Uploading…';
+      });
+      window.addEventListener('pageshow', () => {
+        uploadButton.disabled = false;
+        uploadButton.textContent = 'Upload and tag';
+      });
+      document.addEventListener('dragover', event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = uploadButton.disabled ? 'none' : 'copy';
+      });
+      document.addEventListener('drop', event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        if (uploadButton.disabled || !event.dataTransfer.files.length) return;
+        uploadFiles.files = event.dataTransfer.files;
+        uploadForm.requestSubmit();
+      });
+    </script>
   </section>
 
   <section class="dt-panel px-4 py-4" aria-labelledby="library-tools-heading">

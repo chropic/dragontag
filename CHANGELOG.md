@@ -4,6 +4,8 @@
 
 ## WIP - release readiness (2026-08-09)
 
+- Drop audio directly onto Overview to queue tagging. The web UI now has an OLED-black canvas, a new favicon, clearer tab titles, sticky desktop navigation and task progress, ten-second queue/completion popups, and footer links back to the top. Removed custom keyboard shortcuts and moved global TTML repair into Tag and artwork helpers.
+
 - Lyrics lookup prefers LiriQo's native word/character timing, stores lyrics in `LYRICS` and timing separately in `LYRICS_TTML` (plus ID3 `SYLT` on MP3/WAV); timestamp syntax does not affect advisory classification, and artist-folder cleanup preserves matching `.lrc` sidecars regardless of iteration order.
 - TTML paragraph starts retain provider timing, and an all-library repair action corrects confidently fingerprinted legacy timing in embedded tags and `.ttml` sidecars while preserving legacy ID3 frames and skipping quarantine and atomic-write temporary files.
 - The Library page groups the all-library TTML repair button under Helpers & reports. Queue rows can expand job logs, and TTML repair logs each library scanned and file repaired.

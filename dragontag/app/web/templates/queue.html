@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Review{% endblock %}
+{% block title %}Review{% endblock %}
 {% block content %}
 <div class="flex items-center gap-2 mb-5">
   <span class="text-[#f2e5b5]">&#9650;</span>
@@ -706,18 +706,6 @@ window.addEventListener('pageshow', function(e) {
       btn.textContent = btn.dataset.label;
     });
   }
-});
-
-// Opt-in terminal shortcut: apply the hovered review item.
-let dtFocusedRow = null;
-document.addEventListener('mouseover', (e) => {
-  const el = e.target.closest('.dt-review-list-item, .dt-review-item');
-  if (el) dtFocusedRow = el;
-});
-dtKeys.register('a', () => {
-  if (!dtFocusedRow) return;
-  const btn = dtFocusedRow.querySelector('.review-submit-btn');
-  if (btn) btn.click();
 });
 
 // ── Reconciled per-card presentation state ───────────────────────────────

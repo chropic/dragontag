@@ -54,6 +54,10 @@ def test_overview_uses_library_search_and_required_content_order(client):
     assert positions == sorted(positions)
     assert 'href="/queue?view=review"' in page
     assert 'href="/queue?filter=failed"' in page
+    assert '<title>Overview · dragontag</title>' in page
+    assert 'action="/upload" enctype="multipart/form-data"' in page
+    assert 'name="return_to" value="/"' in page
+    assert "Skip to main content" not in page
 
 
 def test_import_page_has_plain_upload_and_server_folder_forms(client):
@@ -73,13 +77,15 @@ def test_import_page_has_plain_upload_and_server_folder_forms(client):
     assert "selected." in page
 
 
-def test_plain_upload_post_returns_a_partial_batch_result(client, monkeypatch):
+@pytest.mark.parametrize(("return_to", "expected"), [(None, "/import"), ("/", "/"), ("//example.com", "/import")])
+def test_plain_upload_post_returns_a_partial_batch_result(client, monkeypatch, return_to, expected):
     async def save_uploads(_files):
         return [123], ["bad.txt is not supported"]
 
     monkeypatch.setattr(main_mod.uploads, "save_uploads", save_uploads)
     response = client.post(
         "/upload",
+        data={"return_to": return_to} if return_to is not None else {},
         files=[
             ("files", ("good.mp3", b"audio", "audio/mpeg")),
             ("files", ("bad.txt", b"text", "text/plain")),
@@ -89,7 +95,7 @@ def test_plain_upload_post_returns_a_partial_batch_result(client, monkeypatch):
     assert response.status_code == 303
     location = urlsplit(response.headers["location"])
     result = parse_qs(location.query)
-    assert location.path == "/import"
+    assert location.path == expected
     assert "Queued 1" in result["dt_toast"][0]
     assert "Rejected 1" in result["dt_toast"][0]
     toast = json.loads(response.headers["HX-Trigger"])["showToast"]

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}MusicBrainz editor handoff â€” dragontag{% endblock %}
+{% block title %}MusicBrainz Editor Handoff{% endblock %}
 {% block content %}
 <div class="max-w-3xl mx-auto">
   <a href="/review/{{ job.id }}/contribute?mode={{ mode }}&amp;contribution_id={{ contribution.id }}&amp;page={{ return_page|urlencode }}&amp;page_size={{ return_page_size|urlencode }}{% if return_reason %}&amp;reason={{ return_reason|urlencode }}{% endif %}" class="text-[#8a8a8a] hover:text-white">&larr; contribution</a>

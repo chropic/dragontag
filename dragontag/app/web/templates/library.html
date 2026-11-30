@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Tracks{% endblock %}
+{% block title %}Tracks{% endblock %}
 {% block content %}
 {% set folder_id = active_id %}
 <header class="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -39,7 +39,7 @@
         class="border border-[#242424] bg-[#0a0a0a] p-3 mb-4 flex items-center gap-2"
         role="search">
     <label for="library-query" class="text-[#8a8a8a] text-sm">search</label>
-    <input id="library-query" type="search" name="q" value="{{ q }}" data-dt-search
+    <input id="library-query" type="search" name="q" value="{{ q }}"
            placeholder="title, artist, or album"
            class="min-h-11 min-w-0 flex-1 bg-transparent border-0 p-0 text-sm text-white placeholder-[#8a8a8a] focus:outline-none"
            hx-get="/library/tracks" hx-target="#library-tracks" hx-swap="innerHTML"

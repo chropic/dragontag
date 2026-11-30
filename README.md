@@ -25,10 +25,10 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 
 | Page | Use it to |
 |---|---|
-| **Overview** (`/`) | Search the library and see work that needs attention. |
+| **Overview** (`/`) | Drop audio files anywhere on the page to upload and queue tagging, choose files with the picker, or search the library. |
 | **Tracks** (`/library`) | Browse, scan, organize, or re-tag a selection. Open the track inspector to edit tags, link an existing album, or protect a track from overwrite. |
 | **Library Health** (`/completions`) | Open one report at a time. Live reports use indexed tracks; incomplete albums, missing covers, and missing genres use refreshable snapshots. |
-| **Library Tools** (`/library/tools`) | Run folder reports and targeted tag, artwork, or ReplayGain helpers. Preview cleanup before applying it; cleanup can move files and quarantine leftovers in `.dragontag-trash`. Pruning deletes known junk and empty directories. |
+| **Library Tools** (`/library/tools`) | Run folder reports and targeted helpers. **Tag and artwork helpers** includes TTML repair across all libraries. Preview cleanup before applying it; cleanup can move files and quarantine leftovers in `.dragontag-trash`. Pruning deletes known junk and empty directories. |
 | **Import** (`/import`) | Upload FLAC, MP3, WAV, M4A, or MP4 files, or queue a folder visible to the container. The watched drop folder also accepts files automatically when enabled. |
 | **Review** (`/queue?view=review`) | Confirm matches, enter tags, resolve conflicts, or prepare a MusicBrainz contribution. Verify returned metadata before applying it locally. |
 | **Activity** (`/queue`) | Filter jobs, read logs, stop supported tasks, or requeue eligible ingest jobs. |
@@ -36,8 +36,10 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 | **Schedules** (`/schedule`) | Schedule scans, organize, lyric or cover fetches, cleanup, and backups. Cron uses the display timezone. Re-tagging is manual. |
 | **Settings and Help** (`/settings`, `/docs`) | Configure tagging, intake, webhooks, and backups; find task instructions in Help. |
 
-Use the **Menu** on narrow screens. Terminal shortcuts are off by default; opt
-in from navigation and see **Help → Keyboard shortcuts** for the bindings.
+The sidebar stays visible on desktop; use **Menu** on narrow screens. Running
+work stays at the top as you scroll. Queue and completion popups dismiss after
+about ten seconds; look in **Activity** for the outcome. Use **Back to top** in
+the page footer.
 Legacy `/jobs` and `/review` links still open Activity and Review.
 
 ---

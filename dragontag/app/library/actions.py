@@ -63,7 +63,9 @@ def _track_mutation_blocked(track_id: int, path: Path) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def fetch_lyrics_for_track(track_id: int, ctx=None) -> str:
+def fetch_lyrics_for_track(
+    track_id: int, ctx=None, *, only_missing: bool = False,
+) -> str:
     """Fetch lyrics without holding the path lock during provider requests."""
     from ..tagging import lyrics_fetcher
     from ..tagging.advisory import is_explicit
@@ -87,7 +89,7 @@ def fetch_lyrics_for_track(track_id: int, ctx=None) -> str:
         blocked = _track_mutation_blocked(track_id, path)
         if blocked:
             return blocked
-        if cfg.lyrics_skip_existing:
+        if only_missing or cfg.lyrics_skip_existing:
             current_lyrics, current_ttml = read_lyrics_bundle(path)
             if current_lyrics or current_ttml:
                 return "already_present"
@@ -107,7 +109,7 @@ def fetch_lyrics_for_track(track_id: int, ctx=None) -> str:
         blocked = _track_mutation_blocked(track_id, path)
         if blocked:
             return blocked
-        if cfg.lyrics_skip_existing:
+        if only_missing or cfg.lyrics_skip_existing:
             current_lyrics, current_ttml = read_lyrics_bundle(path)
             if current_lyrics or current_ttml:
                 return "already_present"
@@ -827,6 +829,12 @@ def _find_dead_folders(lib_root: Path, qroot: Path | None = None, ctx=None) -> l
     from ..ingest.pipeline import SUPPORTED_EXTS
 
     dead: list[Path] = []
+    audio_orphan_discs = {
+        album / disc
+        for album, discs in _find_orphan_disc_albums(lib_root, qroot)
+        for disc in discs
+        if _count_audio(album / disc)
+    }
     for dirpath, dirnames, filenames in os.walk(lib_root):
         d = Path(dirpath)
         if d == lib_root:
@@ -834,9 +842,20 @@ def _find_dead_folders(lib_root: Path, qroot: Path | None = None, ctx=None) -> l
         if qroot is not None and _is_under(d, qroot):
             dirnames[:] = []
             continue
+        if any(_is_under(d, disc) for disc in audio_orphan_discs):
+            dirnames[:] = []
+            continue
+        if qroot is not None:
+            _skip_trash(d, dirnames, qroot)
         subtree_files: list[str] = []
         subtree_has_audio = False
         for _dp, _dn, fns in os.walk(d):
+            nested = Path(_dp)
+            if qroot is not None and _is_under(nested, qroot):
+                _dn[:] = []
+                continue
+            if qroot is not None:
+                _skip_trash(nested, _dn, qroot)
             for fn in fns:
                 subtree_files.append(fn)
                 if Path(fn).suffix.lower() in SUPPORTED_EXTS:
@@ -865,40 +884,62 @@ def _report_dead_folders(lib_root: Path, ctx=None) -> int:
 
     Report-only: deleting these is a judgement call the maintainer should make.
     """
+    qroot = _quarantine_root(lib_root)
+    reported = len(_find_dead_folders(lib_root, qroot=qroot, ctx=ctx))
+    for d, disc_subs in _find_orphan_disc_albums(lib_root, qroot):
+        nums = {int(m.group(1)) for m in (_DISC_RE.match(c) for c in disc_subs) if m}
+        if ctx:
+            ctx.log(f"orphan disc(s) — disc 1 missing under {d}: discs {sorted(nums)}")
+        reported += 1
+    return reported
+
+
+def _find_orphan_disc_albums(
+    lib_root: Path, qroot: Path | None = None
+) -> list[tuple[Path, list[str]]]:
+    """Find album folders containing only numbered disc subfolders, but no disc 1."""
     from ..ingest.pipeline import SUPPORTED_EXTS
 
-    reported = len(_find_dead_folders(lib_root, ctx=ctx))
+    orphan_albums = []
     for dirpath, dirnames, filenames in os.walk(lib_root):
         d = Path(dirpath)
         if d == lib_root:
             continue
+        if qroot is not None and _is_under(d, qroot):
+            dirnames[:] = []
+            continue
+        if qroot is not None:
+            _skip_trash(d, dirnames, qroot)
         disc_subs = [c for c in dirnames if _DISC_RE.match(c)]
         direct_audio = any(Path(fn).suffix.lower() in SUPPORTED_EXTS for fn in filenames)
         if disc_subs and len(disc_subs) == len(dirnames) and not direct_audio:
             nums = {int(m.group(1)) for m in (_DISC_RE.match(c) for c in disc_subs) if m}
             if nums and 1 not in nums:
-                if ctx:
-                    ctx.log(f"orphan disc(s) — disc 1 missing under {d}: discs {sorted(nums)}")
-                reported += 1
-    return reported
+                orphan_albums.append((d, disc_subs))
+    return orphan_albums
 
 
 def prune_library(folder_id: int, ctx=None) -> dict:
-    """Delete junk files (Thumbs.db, .DS_Store, *.tmp …) and then any
-    completely empty directories. Audio files are never candidates. Also
-    reports (never deletes) dead folders and orphan-disc album folders."""
+    """Delete known junk, quarantine non-audio dead-folder leftovers, and prune
+    empty directories. Audio and other files in audio-bearing orphan discs stay
+    in place."""
     from .organizer import _prune_empty_dirs
 
     with session() as s:
         folder = s.get(LibraryFolder, folder_id)
         if not folder:
-            return {"junk_removed": 0, "dirs_removed": 0}
+            return {"junk_removed": 0, "quarantined": 0, "dirs_removed": 0, "dead_reported": 0}
         lib_root = Path(folder.path)
 
     junk: list[Path] = []
     all_dirs: set[Path] = set()
+    qroot = _quarantine_root(lib_root)
     for dirpath, _dirnames, filenames in os.walk(lib_root):
         d = Path(dirpath)
+        if _is_under(d, qroot):
+            _dirnames[:] = []
+            continue
+        _skip_trash(d, _dirnames, qroot)
         all_dirs.add(d)
         for fn in filenames:
             if fn.lower() in _JUNK_NAMES or Path(fn).suffix.lower() in _JUNK_SUFFIXES:
@@ -907,6 +948,7 @@ def prune_library(folder_id: int, ctx=None) -> dict:
     if ctx:
         ctx.progress(0, len(junk) or 1)
     removed = 0
+    run_ts = now_utc().strftime("%Y%m%dT%H%M%SZ")
     for i, f in enumerate(junk, start=1):
         if ctx:
             ctx.check_cancelled()
@@ -920,19 +962,41 @@ def prune_library(folder_id: int, ctx=None) -> dict:
             if ctx:
                 ctx.log(f"could not delete {f}: {e}")
 
+    quarantined = 0
+    for dead_dir in _find_dead_folders(lib_root, qroot=qroot, ctx=ctx):
+        for dirpath, dirnames, filenames in os.walk(dead_dir):
+            current_dir = Path(dirpath)
+            if _is_under(current_dir, qroot):
+                dirnames[:] = []
+                continue
+            _skip_trash(current_dir, dirnames, qroot)
+            all_dirs.add(current_dir)
+            for filename in filenames:
+                leftover = current_dir / filename
+                if _quarantine_file(leftover, lib_root, qroot, run_ts, ctx):
+                    quarantined += 1
+                    if ctx:
+                        ctx.log(f"quarantined dead-folder leftover {leftover}")
+
+    if quarantined:
+        _exclude_quarantine_from_scans(qroot)
     dirs_removed = _prune_empty_dirs(all_dirs, lib_root)
     dead_reported = _report_dead_folders(lib_root, ctx)
     if ctx:
         ctx.progress(len(junk) or 1, len(junk) or 1)
         ctx.log(
-            f"Removed {removed} junk file(s) and {dirs_removed} empty dir(s); "
+            f"Removed {removed} junk file(s), quarantined {quarantined} dead-folder "
+            f"leftover(s), and pruned {dirs_removed} empty dir(s); "
             f"{dead_reported} dead/orphan-disc folder(s) reported (not deleted)"
         )
     log.info(
-        "prune_library(%d): %d junk, %d dirs, %d dead reported",
-        folder_id, removed, dirs_removed, dead_reported,
+        "prune_library(%d): %d junk, %d quarantined, %d dirs, %d dead reported",
+        folder_id, removed, quarantined, dirs_removed, dead_reported,
     )
-    return {"junk_removed": removed, "dirs_removed": dirs_removed, "dead_reported": dead_reported}
+    return {
+        "junk_removed": removed, "quarantined": quarantined,
+        "dirs_removed": dirs_removed, "dead_reported": dead_reported,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -972,6 +1036,19 @@ def _skip_trash(parent: Path, dirnames: list[str], qroot: Path) -> None:
         dn for dn in dirnames
         if not dn.startswith(_QUARANTINE_DIRNAME) and not _is_under(parent / dn, qroot)
     ]
+
+
+def _exclude_quarantine_from_scans(qroot: Path) -> None:
+    from ..config import settings, store
+
+    qstr = str(qroot)
+    if qstr not in settings().scan_exclude_dirs:
+        def _add(current):
+            dirs = list(current.scan_exclude_dirs)
+            if qstr not in dirs:
+                dirs.append(qstr)
+            return {"scan_exclude_dirs": dirs}
+        store().transact(_add)
 
 
 def _count_audio(d: Path) -> int:
@@ -1435,9 +1512,16 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
     dead = _find_dead_folders(lib_root, qroot, ctx)
     result["dead_folders"] = len(dead)
     for dd in dead:
-        for dp, _dn, fns in os.walk(dd):
+        for dp, dirnames, fns in os.walk(dd):
+            d = Path(dp)
+            if _is_under(d, qroot):
+                dirnames[:] = []
+                continue
+            _skip_trash(d, dirnames, qroot)
+            if apply:
+                source_dirs.add(d)
             for fn in fns:
-                src = Path(dp) / fn
+                src = d / fn
                 if apply:
                     if _quarantine_file(src, lib_root, qroot, run_ts, ctx):
                         result["quarantined"] += 1
@@ -1447,6 +1531,12 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
                     result["quarantined"] += 1
         source_dirs.add(dd)
 
+    # Empty orphan-disc trees have no files for _find_dead_folders to report.
+    # Include their descendants as candidates; only empty directories are pruned.
+    if apply:
+        for album_dir, _disc_subs in _find_orphan_disc_albums(lib_root, qroot):
+            source_dirs.update(Path(dp) for dp, _dn, _fns in os.walk(album_dir))
+
     # 4. Prune emptied directories (apply only).
     if apply and source_dirs:
         from .organizer import _prune_empty_dirs
@@ -1454,15 +1544,7 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
 
     # 5. Keep the quarantine root out of future scans/ingests.
     if quarantined_anything:
-        from ..config import settings, store
-        qstr = str(qroot)
-        if qstr not in settings().scan_exclude_dirs:
-            def _add(cur):
-                dirs = list(cur.scan_exclude_dirs)
-                if qstr not in dirs:
-                    dirs.append(qstr)
-                return {"scan_exclude_dirs": dirs}
-            store().transact(_add)
+        _exclude_quarantine_from_scans(qroot)
 
     if ctx:
         summary = (

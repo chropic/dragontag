@@ -70,6 +70,50 @@ def test_report_mode_changes_nothing(folder):
     assert not (root / ".dragontag-trash").exists()
 
 
+def test_apply_prunes_empty_orphan_disc_folder(folder):
+    fid, root = folder
+    orphan_disc = root / "Artist" / "Album" / "Disc 2"
+    orphan_disc.mkdir(parents=True)
+
+    out = actions.cleanup_library(fid, apply=True)
+
+    assert out["dirs_removed"] == 3
+    assert not orphan_disc.exists()
+    assert not (root / "Artist").exists()
+    assert not (root / ".dragontag-trash").exists()
+
+
+def test_apply_quarantines_dead_orphan_disc_leftovers_and_prunes_nested_dirs(folder):
+    fid, root = folder
+    leftover = root / "Artist" / "Album" / "Disc 2" / "Nested" / "notes.nfo"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"user notes")
+
+    out = actions.cleanup_library(fid, apply=True)
+
+    assert out["quarantined"] == 1
+    assert out["dirs_removed"] == 4
+    assert not (root / "Artist").exists()
+    trashed = list((root / ".dragontag-trash").rglob("notes.nfo"))
+    assert len(trashed) == 1
+    assert trashed[0].read_bytes() == b"user notes"
+
+
+def test_apply_preserves_content_in_audio_bearing_orphan_disc_folder(folder):
+    fid, root = folder
+    audio = root / "Artist" / "Album" / "Disc 2" / "02 Song.flac"
+    _flac(audio)
+    notes = audio.parent / "notes.nfo"
+    notes.write_bytes(b"keep with audio")
+
+    out = actions.cleanup_library(fid, apply=True)
+
+    assert out["quarantined"] == 0
+    assert audio.read_bytes() == b"audio"
+    assert notes.read_bytes() == b"keep with audio"
+    assert not (root / ".dragontag-trash").exists()
+
+
 def test_report_covers_deduped_only_byte_identical(folder):
     fid, root = folder
     # base album + a twin whose folder carries three cover images: one

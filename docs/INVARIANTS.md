@@ -40,9 +40,20 @@ move cannot leave a phantom index row. See `test_bug_sweep_apply_paths.py`,
 
 Cleanup never deletes audio. `library.actions.cleanup_library` defaults to
 report-only and quarantines eligible leftovers under the configured quarantine
-root when applied. Its own quarantine must remain excluded from walks and
-scans. Protected tracks are not moved. See `test_cleanup_library.py` and
-`test_cleanup_artist_twins.py`.
+root when applied. Prune deletes only recognized junk; it quarantines other
+non-audio files only from folders with no audio, then removes empty folders.
+Its quarantine must remain excluded from walks and scans. Audio-bearing orphan
+discs stay in place. Protected tracks are not moved. See
+`test_cleanup_library.py` and `test_cleanup_artist_twins.py`.
+
+**Health-page fixes are issue- and page-scoped.** Resolve page-action IDs from
+that report category and current page; validate row-action IDs against both.
+Do not substitute a folder-wide helper for a page fix: lyrics,
+covers, genres, and retagging are separate operations, and each helper must
+recheck its own missing-field condition and track protection under the path
+lock. Duplicate deletion is a separate, explicit permanent action; it must
+revalidate duplicate membership and protection under the path lock. A group
+ignore changes only persistent report state, not files or index rows.
 
 **A library scan must prove the mount is readable before pruning rows.**
 Unavailable roots and traversal errors fail the scan; an empty scan with indexed

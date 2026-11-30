@@ -23,6 +23,7 @@
 - The responsive shell groups navigation around browsing and work, with keyboard shortcuts off by default, visible focus, and in-flow status notices. Overview, native-form Import, separate Activity and Review, Library Health/Tools, the Track inspector, Change History, Settings, Schedules, Auth, and Help use consistent route context and preserve existing mutation/audit paths.
 - Version bumped to **0.2.0**. Condensed the user and frontend guides and removed repository-local Claude configuration; the tracked Git version hook is configured as described in [Versioning](docs/VERSIONING.md).
 - Restored one-off library scans and full-page album choices. Fixed Review select-all, draft state during search updates, and Stop feedback when progress switches jobs.
+- Library Health fixes are scoped to the selected report page and issue. Duplicate groups can be ignored or explicitly deleted; Cleanup and Prune now quarantine dead-folder leftovers and prune empty folders while preserving audio.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 

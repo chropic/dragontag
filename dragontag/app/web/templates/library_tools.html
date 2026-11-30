@@ -100,13 +100,13 @@
       </form>
     </div>
     <div>
-      <h3 class="text-xs text-[#cfcfcf]">Prune known junk</h3>
-      <p class="my-2 text-xs text-[#8a8a8a]">Permanently removes only known OS/transfer litter and empty directories. Audio and non-empty folders are kept.</p>
+      <h3 class="text-xs text-[#cfcfcf]">Prune junk and dead folders</h3>
+      <p class="my-2 text-xs text-[#8a8a8a]">Permanently removes known OS/transfer litter, quarantines non-audio leftovers from folders with no audio, and removes empty directories. Audio is never moved or deleted.</p>
       <form method="post" action="/library/actions"
-            onsubmit="return confirm('Delete known junk files such as Thumbs.db, .DS_Store, and temporary downloads? Audio files are not candidates.');">
+            onsubmit="return confirm('Delete known junk and quarantine non-audio leftovers from folders with no audio? Audio files are never moved or deleted.');">
         <input type="hidden" name="folder_id" value="{{ active_id }}">
         <input type="hidden" name="action_keys" value="prune">
-        <button class="min-h-11 px-3 border border-[#6b3636] text-[#ffb4b4] hover:border-[#ffb4b4]">Prune known junk</button>
+          <button class="min-h-11 px-3 border border-[#6b3636] text-[#ffb4b4] hover:border-[#ffb4b4]">Prune junk and dead folders</button>
       </form>
     </div>
   </div>

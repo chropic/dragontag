@@ -73,6 +73,52 @@ def test_prune_removes_junk_and_empty_dirs_only(folder):
     assert album.exists()
 
 
+def test_prune_preserves_audio_bearing_orphan_disc_and_existing_quarantine(folder):
+    fid, root = folder
+    disc = root / "Artist" / "Album" / "Disc 2"
+    audio = disc / "02. Song.flac"
+    _add_track(fid, audio)
+    notes = disc / "notes.nfo"
+    notes.write_bytes(b"user file")
+    nested_art = disc / "Booklet" / "front.jpg"
+    nested_art.parent.mkdir()
+    nested_art.write_bytes(b"nested user art")
+    (disc / "Thumbs.db").write_bytes(b"recognized junk")
+    (disc / "Empty").mkdir()
+    quarantined_junk = root / ".dragontag-trash" / "old" / "Thumbs.db"
+    quarantined_junk.parent.mkdir(parents=True)
+    quarantined_junk.write_bytes(b"keep quarantine intact")
+
+    out = prune_library(fid)
+
+    assert out["junk_removed"] == 1
+    assert out["quarantined"] == 0
+    assert out["dead_reported"] == 1
+    assert audio.exists()
+    assert notes.read_bytes() == b"user file"
+    assert nested_art.read_bytes() == b"nested user art"
+    assert not (disc / "Thumbs.db").exists()
+    assert not (disc / "Empty").exists()
+    assert quarantined_junk.read_bytes() == b"keep quarantine intact"
+
+
+def test_prune_quarantines_non_audio_dead_folder_leftovers(folder):
+    fid, root = folder
+    dead = root / "Artist" / "Album" / "Disc 2"
+    cover = dead / "cover.jpg"
+    cover.parent.mkdir(parents=True)
+    cover.write_bytes(b"non-audio leftover")
+
+    out = prune_library(fid)
+
+    assert out["quarantined"] == 1
+    assert out["dead_reported"] == 0
+    assert not dead.exists()
+    moved = list((root / ".dragontag-trash").rglob("cover.jpg"))
+    assert len(moved) == 1
+    assert moved[0].read_bytes() == b"non-audio leftover"
+
+
 def test_validate_tags_reports_problems(folder):
     fid, root = folder
     _add_track(fid, root / "a.flac", title="Ok", artist="A", album_artist="A",
@@ -105,7 +151,7 @@ def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
     assert response.status_code == 200
     assert "Reports · read-only" in response.text
     assert "Apply cleanup" in response.text
-    assert "Prune known junk" in response.text
+    assert "Prune junk and dead folders" in response.text
     assert 'name="action_keys" value="prune"' in response.text
     assert 'action="/library/cleanup"' in response.text
     assert 'action="/library/scan"' in response.text
@@ -113,4 +159,4 @@ def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
     helpers = response.text.split('aria-labelledby="helpers-heading"', 1)[1].split("</section>", 1)[0]
     assert 'action="/library/repair-ttml"' in helpers
     assert "Repair TTML in all libraries" in helpers
-    assert "Audio and non-empty folders are kept." in response.text
+    assert "Audio is never moved or deleted." in response.text

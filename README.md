@@ -27,8 +27,8 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 |---|---|
 | **Overview** (`/`) | Drop audio files anywhere on the page to upload and queue tagging, choose files with the picker, or search the library. |
 | **Tracks** (`/library`) | Browse, scan, organize, or re-tag a selection. Open the track inspector to edit tags, link an existing album, or protect a track from overwrite. |
-| **Library Health** (`/completions`) | Open one report at a time. Live reports use indexed tracks; incomplete albums, missing covers, and missing genres use refreshable snapshots. |
-| **Library Tools** (`/library/tools`) | Run folder reports and targeted helpers. **Tag and artwork helpers** includes TTML repair across all libraries. Preview cleanup before applying it; cleanup can move files and quarantine leftovers in `.dragontag-trash`. Pruning deletes known junk and empty directories. |
+| **Library Health** (`/completions`) | Fix lyrics, covers, genres, or untagged files per track or for the current report page only. Duplicate groups can be managed, ignored, or explicitly deleted; tag-problem rows show their paths. |
+| **Library Tools** (`/library/tools`) | Run folder reports and targeted helpers. **Tag and artwork helpers** includes TTML repair across all libraries. Cleanup can merge recognized twins and quarantine non-audio leftovers; it never moves or deletes audio. Pruning deletes known junk, quarantines non-audio leftovers from dead folders, and removes empty directories. Audio-bearing orphan discs stay in place. |
 | **Import** (`/import`) | Upload FLAC, MP3, WAV, M4A, or MP4 files, or queue a folder visible to the container. The watched drop folder also accepts files automatically when enabled. |
 | **Review** (`/queue?view=review`) | Confirm matches, enter tags, resolve conflicts, or prepare a MusicBrainz contribution. Verify returned metadata before applying it locally. |
 | **Activity** (`/queue`) | Filter jobs, read logs, stop supported tasks, or requeue eligible ingest jobs. |

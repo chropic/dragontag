@@ -369,6 +369,27 @@ def test_fetch_lyrics_does_not_write_protected_track(track, monkeypatch):
     assert fetch_lyrics_for_track(tid) == "protected"
 
 
+def test_health_lyrics_fix_never_overwrites_existing_lyrics(track, monkeypatch):
+    from types import SimpleNamespace
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+
+    tid, _ = track
+    monkeypatch.setattr(
+        "dragontag.app.config.settings",
+        lambda: SimpleNamespace(lyrics_skip_existing=False),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda _path: ("existing lyrics", None),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **_kwargs: pytest.fail("existing lyrics must not be overwritten"),
+    )
+
+    assert fetch_lyrics_for_track(tid, only_missing=True) == "already_present"
+
+
 def test_cancelled_lyrics_lookup_does_not_write(track, monkeypatch):
     from dragontag.app.library.actions import fetch_lyrics_for_track
     from dragontag.app.tagging.lyrics_fetcher import LyricsResult

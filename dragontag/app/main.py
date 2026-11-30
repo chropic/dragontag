@@ -3795,7 +3795,12 @@ def library_prune(request: Request, _: None = Depends(require_auth), folder_id: 
     from .library.actions import prune_library
     job_id = tasks.run_task("prune", f"Prune junk & empty folders (folder {folder_id})",
                             lambda ctx: prune_library(folder_id, ctx=ctx))
-    return _action_response(request, _library_tools_url(folder_id), "Prune queued: non-audio junk and empty folders will be deleted.", job_id=job_id)
+    return _action_response(
+        request, _library_tools_url(folder_id),
+        "Prune queued: known junk will be deleted, dead-folder leftovers quarantined, "
+        "and empty directories removed. Audio is never moved or deleted.",
+        job_id=job_id,
+    )
 
 
 @app.post("/library/cleanup")
@@ -3930,8 +3935,9 @@ def _completions_counts() -> dict:
         no_lyrics = total - with_lyrics
 
         from .library.actions import duplicate_groups, tag_problems
+        from .library.duplicate_management import filter_ignored_duplicate_groups
         tracks = s.exec(select(Track)).all()
-        dup_groups = duplicate_groups(tracks)
+        dup_groups = filter_ignored_duplicate_groups(duplicate_groups(tracks))
         problems = tag_problems(tracks)
 
     def pct(part: int) -> int:
@@ -4025,7 +4031,7 @@ def completions_section(
             ).one() or 0
             ctx["rows"] = s.exec(
                 select(HealthItem).where(HealthItem.category == cat)
-                .order_by(HealthItem.path)
+                .order_by(HealthItem.path, HealthItem.id)
                 .offset(offset).limit(page_size)
             ).all()
         elif name == "no-lyrics":
@@ -4033,7 +4039,7 @@ def completions_section(
             total = s.exec(select(func.count(Track.id)).where(cond)).one() or 0
             ctx["rows"] = s.exec(
                 select(Track).where(cond)
-                .order_by(Track.album_artist, Track.album, Track.track_num)
+                .order_by(Track.album_artist, Track.album, Track.track_num, Track.id)
                 .offset(offset).limit(page_size)
             ).all()
         elif name == "untagged":
@@ -4041,13 +4047,14 @@ def completions_section(
             total = s.exec(select(func.count(Track.id)).where(cond)).one() or 0
             ctx["rows"] = s.exec(
                 select(Track).where(cond)
-                .order_by(Track.album_artist, Track.album, Track.track_num)
+                .order_by(Track.album_artist, Track.album, Track.track_num, Track.id)
                 .offset(offset).limit(page_size)
             ).all()
         elif name == "duplicates":
             from .library.actions import duplicate_album_groups, duplicate_groups
+            from .library.duplicate_management import filter_ignored_duplicate_groups
             tracks = s.exec(select(Track)).all()
-            groups = duplicate_groups(tracks)
+            groups = filter_ignored_duplicate_groups(duplicate_groups(tracks))
             total = len(groups)
             ctx["groups"] = groups[offset:offset + page_size]
             ctx["album_groups"] = duplicate_album_groups(tracks)[:25]
@@ -4061,6 +4068,344 @@ def completions_section(
     ctx["total"] = total
     ctx["total_pages"] = max(1, (total + page_size - 1) // page_size)
     return templates.TemplateResponse(request, template, ctx)
+
+
+_COMPLETIONS_FIX_SECTIONS = {"no-lyrics", "covers", "genres", "untagged"}
+
+
+def _completions_fix_track_ids(
+    issue: str, page: int, page_size: int, track_id: int | None = None,
+) -> list[int]:
+    """Resolve one report row or the displayed report page to exact track IDs."""
+    from .models import HealthItem
+
+    offset = (page - 1) * page_size
+
+    def requested_ids(page_ids: list[int]) -> list[int]:
+        if track_id is None:
+            return page_ids
+        return [track_id] if track_id in page_ids else []
+
+    with session() as s:
+        if issue == "no-lyrics":
+            stmt = select(Track.id).where(Track.has_lyrics == False)  # noqa: E712
+            stmt = stmt.order_by(
+                Track.album_artist, Track.album, Track.track_num, Track.id,
+            )
+            page_ids = [tid for tid in s.exec(
+                stmt.offset(offset).limit(page_size)
+            ).all() if tid is not None]
+            return requested_ids(page_ids)
+
+        if issue == "untagged":
+            stmt = select(Track.id).where(
+                or_(Track.mb_track_id.is_(None), Track.mb_album_id.is_(None))
+            )
+            stmt = stmt.order_by(
+                Track.album_artist, Track.album, Track.track_num, Track.id,
+            )
+            page_ids = [tid for tid in s.exec(
+                stmt.offset(offset).limit(page_size)
+            ).all() if tid is not None]
+            return requested_ids(page_ids)
+
+        category = "missing_cover" if issue == "covers" else "missing_genre"
+        stmt = select(HealthItem.track_id).where(
+            HealthItem.category == category,
+            HealthItem.track_id.is_not(None),
+        )
+        stmt = stmt.order_by(HealthItem.path, HealthItem.id).offset(offset).limit(page_size)
+        page_ids = list(dict.fromkeys(
+            tid for tid in s.exec(stmt).all() if tid is not None
+        ))
+        return requested_ids(page_ids)
+
+
+def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
+    """Run only the selected health issue for the supplied track IDs."""
+    from .library import actions
+    from .library.filelock import path_lock
+
+    if issue == "no-lyrics":
+        fetched = 0
+        for i, track_id in enumerate(track_ids, 1):
+            ctx.check_cancelled()
+            try:
+                if actions.fetch_lyrics_for_track(
+                    track_id, ctx=ctx, only_missing=True,
+                ) == "fetched":
+                    fetched += 1
+            except tasks.TaskCancelled:
+                raise
+            except Exception:
+                log.exception("completions: lyrics fetch failed for track %s", track_id)
+            ctx.progress(i, len(track_ids))
+        ctx.log(f"Lyrics fetched for {fetched}/{len(track_ids)} track(s)")
+        return {"processed": len(track_ids), "fetched": fetched}
+
+    if issue == "untagged":
+        queued = 0
+        for i, track_id in enumerate(track_ids, 1):
+            ctx.check_cancelled()
+            ctx.progress(i, len(track_ids))
+            with session() as s:
+                track = s.get(Track, track_id)
+                if not track or (track.mb_track_id and track.mb_album_id):
+                    continue
+                path_str = track.path
+            path = Path(path_str)
+            with path_lock(path):
+                with session() as s:
+                    track = s.get(Track, track_id)
+                    if (not track or track.protected or track.path != path_str
+                            or (track.mb_track_id and track.mb_album_id) or not path.is_file()):
+                        continue
+                job = pipeline.enqueue(
+                    path, requeue_reviews=True, manual_selection=True,
+                )
+            pipeline.submit(job.id)
+            queued += 1
+            ctx.progress(i, len(track_ids), item=path.name)
+        ctx.log(f"{queued} track(s) queued for re-tagging")
+        return {"processed": len(track_ids), "queued": queued}
+
+    if issue == "covers":
+        from .config import settings
+        from .tagging.coverart import fetch_for_release
+        from .tagging.partial import write_cover
+        from .library.mover import write_cover_jpg
+
+        fetched = 0
+        for i, track_id in enumerate(track_ids, 1):
+            ctx.check_cancelled()
+            ctx.progress(i, len(track_ids))
+            with session() as s:
+                track = s.get(Track, track_id)
+                if not track or not track.mb_album_id:
+                    continue
+                path_str, mb_album_id = track.path, track.mb_album_id
+            path = Path(path_str)
+            try:
+                with path_lock(path):
+                    if actions._track_mutation_blocked(track_id, path):
+                        continue
+                    if actions._find_cover(path.parent) or actions._read_embedded_picture(path)[0]:
+                        continue
+                cover = fetch_for_release(mb_album_id)
+                ctx.check_cancelled()
+                if not cover:
+                    continue
+                with path_lock(path):
+                    if actions._track_mutation_blocked(track_id, path):
+                        continue
+                    if actions._find_cover(path.parent) or actions._read_embedded_picture(path)[0]:
+                        continue
+                    write_cover(path, cover.data, cover.mime)
+                    with path_lock(path.parent / "cover.jpg"):
+                        write_cover_jpg(
+                            path.parent, cover.data,
+                            min_overwrite_pixels=settings().cover_min_overwrite_pixels,
+                            new_width=cover.width,
+                        )
+                fetched += 1
+            except tasks.TaskCancelled:
+                raise
+            except Exception:
+                log.exception("completions: cover fetch failed for %s", path)
+            ctx.progress(i, len(track_ids), item=path.name)
+        ctx.log(f"Covers fetched for {fetched}/{len(track_ids)} track(s)")
+        return {"processed": len(track_ids), "fetched": fetched}
+
+    from .identify import musicbrainz as mbq
+    from .tagging.partial import read_genre, write_genre
+
+    filled = 0
+    for i, track_id in enumerate(track_ids, 1):
+        ctx.check_cancelled()
+        ctx.progress(i, len(track_ids))
+        with session() as s:
+            track = s.get(Track, track_id)
+            if not track or not (track.mb_track_id or track.mb_release_group_id):
+                continue
+            path_str = track.path
+            mb_track_id, mb_rg_id = track.mb_track_id, track.mb_release_group_id
+        path = Path(path_str)
+        try:
+            with path_lock(path):
+                if actions._track_mutation_blocked(track_id, path) or read_genre(path):
+                    continue
+            genres: list[str] = []
+            if mb_track_id:
+                try:
+                    rec = mbq.fetch_recording(mb_track_id)
+                    genres = mbq.derive_genres(rec.get("tag-list") or [])
+                except Exception:
+                    log.exception("completions: recording genre lookup failed for %s", path)
+            if not genres and mb_rg_id:
+                try:
+                    rg = mbq.fetch_release_group(mb_rg_id)
+                    genres = mbq.derive_genres(rg.get("tag-list") or [])
+                except Exception:
+                    log.exception("completions: release-group genre lookup failed for %s", path)
+            ctx.check_cancelled()
+            if genres:
+                with path_lock(path):
+                    if actions._track_mutation_blocked(track_id, path) or read_genre(path):
+                        continue
+                    write_genre(path, genres)
+                filled += 1
+        except tasks.TaskCancelled:
+            raise
+        except Exception:
+            log.exception("completions: genre fix failed for %s", path)
+        ctx.progress(i, len(track_ids), item=path.name)
+    ctx.log(f"Genres filled for {filled}/{len(track_ids)} track(s)")
+    return {"processed": len(track_ids), "tagged": filled}
+
+
+@app.post("/completions/fix/{issue}")
+def completions_fix(
+    issue: str,
+    request: Request,
+    _: None = Depends(require_auth),
+    track_id: int | None = Form(None),
+    page_action: str = Form(""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+):
+    """Queue a per-row or current-page fix, scoped to one health issue."""
+    if issue not in _COMPLETIONS_FIX_SECTIONS:
+        raise HTTPException(404)
+    page = max(1, page)
+    if page_size not in _LIBRARY_PAGE_SIZES:
+        page_size = 50
+    back = f"/completions?{urlencode({'section': issue, 'page': page, 'page_size': page_size})}"
+    if page_action not in {"", "1"} or (track_id is None and page_action != "1"):
+        return _action_response(
+            request, back, "Choose one track or the current report page.", "error",
+        )
+    ids = _completions_fix_track_ids(
+        issue, page, page_size, track_id if not page_action else None,
+    )
+    if not ids:
+        return _action_response(request, back, "No matching tracks to process.", "error")
+
+    ids = tuple(ids)
+    kinds = {
+        "no-lyrics": ("fetch_lyrics", "Fetch lyrics"),
+        "covers": ("fetch_covers", "Fetch cover art"),
+        "genres": ("fix_genres", "Fix genres"),
+        "untagged": ("retag", "Re-tag untagged"),
+    }
+    kind, label = kinds[issue]
+    scope = f"page {page}" if page_action else f"track {ids[0]}"
+    job_id = tasks.run_task(
+        kind, f"{label} ({scope})",
+        lambda ctx: _run_completions_fix(issue, ids, ctx),
+    )
+    return _action_response(
+        request, back, f"{label} queued for {len(ids)} track(s).", job_id=job_id,
+    )
+
+
+def _active_duplicate_groups():
+    from .library.actions import duplicate_groups
+    from .library.duplicate_management import filter_ignored_duplicate_groups
+
+    with session() as s:
+        tracks = s.exec(select(Track)).all()
+    return filter_ignored_duplicate_groups(duplicate_groups(tracks))
+
+
+def _duplicate_report_url(page: int, page_size: int) -> str:
+    safe_size = page_size if page_size in _LIBRARY_PAGE_SIZES else 50
+    page_count = max(1, (len(_active_duplicate_groups()) + safe_size - 1) // safe_size)
+    return "/completions?" + urlencode({
+        "section": "duplicates", "page": min(max(1, page), page_count),
+        "page_size": safe_size,
+    })
+
+
+@app.post("/completions/duplicates/ignore")
+def completions_duplicate_ignore(
+    request: Request, _: None = Depends(require_auth),
+    track_ids: list[int] = Form(default=[]),
+    page: int = Form(1), page_size: int = Form(50),
+):
+    ids = set(track_ids)
+    if len(ids) < 2:
+        return _action_response(
+            request, _duplicate_report_url(page, page_size),
+            "Choose a current duplicate group to ignore.", "error",
+        )
+    group = next(
+        (group for group in _active_duplicate_groups()
+         if {track.id for track in group} == ids),
+        None,
+    )
+    if not group:
+        return _action_response(
+            request, _duplicate_report_url(page, page_size),
+            "That duplicate group changed; refresh the report before ignoring it.",
+            "error",
+        )
+
+    from .library.duplicate_management import ignore_duplicate_group
+    ignore_duplicate_group(group)
+    return _action_response(
+        request, _duplicate_report_url(page, page_size),
+        "Duplicate group will stay hidden from future reports.",
+    )
+
+
+@app.post("/library/tracks/{track_id}/delete-duplicate")
+def library_duplicate_delete(
+    track_id: int, request: Request, _: None = Depends(require_auth),
+    confirm_delete: str = Form(""),
+    page: int = Form(1), page_size: int = Form(50),
+):
+    back = _duplicate_report_url(page, page_size)
+    if confirm_delete != "yes":
+        return _action_response(
+            request, back, "Confirm permanent audio deletion first.", "error",
+        )
+    group = next(
+        (group for group in _active_duplicate_groups()
+         if any(track.id == track_id for track in group)),
+        None,
+    )
+    if not group:
+        return _action_response(
+            request, back,
+            "That track is no longer in an active duplicate group.",
+            "error",
+        )
+    track = next(track for track in group if track.id == track_id)
+    if track.protected:
+        return _action_response(
+            request, back, "Unprotect this track before deleting it.", "error",
+        )
+    if msg := _batch_guard():
+        return _action_response(request, back, msg, "error")
+
+    from .library.duplicate_management import delete_duplicate_track
+    path = track.path
+    job_id = tasks.run_task(
+        "duplicate_delete",
+        f"Permanently delete duplicate {Path(path).name}",
+        lambda ctx: delete_duplicate_track(track_id, ctx=ctx),
+    )
+    with session() as s:
+        job = s.get(Job, job_id)
+        if job:
+            job.source_path = path
+            s.add(job)
+            s.commit()
+    return _action_response(
+        request, _duplicate_report_url(1, page_size),
+        "Permanent duplicate deletion queued; follow its job log.",
+        job_id=job_id,
+    )
 
 
 @app.post("/completions/item/{row_id}/delete")

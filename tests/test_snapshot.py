@@ -46,10 +46,14 @@ def test_snapshot_capture_restore_round_trip(tmp_path):
     assert restored.getall("TCON")[0].text == ["Jazz"]
 
 
-def test_capture_never_raises_on_bad_file(tmp_path):
-    p = tmp_path / "nope.flac"
-    p.write_bytes(b"not really a flac")
-    assert snapshot.capture(p) == {"format": "flac", "tags": {}}
+def test_capture_distinguishes_empty_tags_from_read_failure(tmp_path):
+    empty = tmp_path / "empty.wav"
+    _make_wav(empty)
+    assert snapshot.capture(empty) == {"format": "wav", "tags": {}}
+
+    broken = tmp_path / "broken.flac"
+    broken.write_bytes(b"not really a flac")
+    assert snapshot.capture(broken) is None
 
 
 def test_restore_id3_preserves_embedded_cover_art(tmp_path):

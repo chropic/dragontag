@@ -22,6 +22,7 @@
       <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#scan-filters">Scan filters</a>
       <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#integrations">Integrations</a>
       <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#system-timezone">System &amp; time zone</a>
+      <a class="inline-flex min-h-11 items-center border border-[#657065] px-3 text-base hover:bg-[#242a24]" href="#library-index">Library index</a>
     </div>
   </nav>
 
@@ -437,6 +438,22 @@
 
   <form id="clear-scan-filters-form" method="post" action="/settings/clear-scan-filters"
         onsubmit="return confirm('Clear all scan filters? Filter patterns, excluded directories, and excluded files will be emptied, so previously skipped files may be picked up by the watcher and scans.');"></form>
+
+  <section id="library-index" class="dt-panel space-y-4 p-4 scroll-mt-4">
+    <h2 class="dt-label text-base">Library index</h2>
+    <p class="text-base leading-relaxed text-[#A6B0A6]">
+      Rebuilds dragontag's database index from configured library folders. This does not retag, move, delete,
+      or otherwise modify audio files. Stale track rows may be removed; track protection and job history are preserved.
+      The rebuild refuses to prune if any library folder cannot be completely read, and cannot run while jobs are active.
+    </p>
+    <form method="post" action="/settings/rebuild-library-index"
+          onsubmit="return confirm('Rebuild the database index from every configured library folder? Audio files will not be modified. The task will be refused if a folder cannot be safely read.');">
+      <input type="hidden" name="confirm_rebuild" value="1">
+      <button type="submit" class="min-h-11 border border-[#657065] px-4 text-base text-[#E8EEE8] hover:bg-[#242a24]">
+        Rebuild library index
+      </button>
+    </form>
+  </section>
 
   <section id="backup-restore" class="dt-panel space-y-4 p-4">
     <h2 class="dt-label text-base">Backup &amp; restore</h2>

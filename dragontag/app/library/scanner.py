@@ -153,14 +153,27 @@ def _flush_batch(paths: list[Path], folder_id: int) -> None:
 def _upsert_from_disk(s, path: Path, folder_id: int) -> Track:
     raw = read_existing(path)
     now = now_utc()
-    fields = {
+    fields = _track_fields(raw, folder_id, now)
+    existing = s.exec(select(Track).where(Track.path == str(path))).first()
+    if existing:
+        for k, v in fields.items():
+            setattr(existing, k, v)
+        s.add(existing)
+        return existing
+    track = Track(path=str(path), indexed_at=now, **fields)
+    s.add(track)
+    return track
+
+
+def _track_fields(raw: dict, folder_id: int, now) -> dict:
+    return {
         "library_folder_id": folder_id,
         "title": raw.get("title"),
         "artist": raw.get("artist"),
         "album": raw.get("album"),
         "album_artist": raw.get("album_artist"),
         "track_num": _parse_num(raw.get("track")),
-        "track_total": _parse_total(raw.get("track")),
+        "track_total": _parse_total(raw.get("track")) or _parse_num(raw.get("track_total")),
         "disc_num": _parse_num(raw.get("disc")),
         "disc_total": _parse_total(raw.get("disc")) or _parse_num(raw.get("disc_total")),
         "duration": raw.get("duration"),
@@ -173,15 +186,6 @@ def _upsert_from_disk(s, path: Path, folder_id: int) -> Track:
         "has_lyrics": bool(raw.get("has_lyrics")),
         "last_seen": now,
     }
-    existing = s.exec(select(Track).where(Track.path == str(path))).first()
-    if existing:
-        for k, v in fields.items():
-            setattr(existing, k, v)
-        s.add(existing)
-        return existing
-    track = Track(path=str(path), indexed_at=now, **fields)
-    s.add(track)
-    return track
 
 
 def _parse_num(v: str | None) -> int | None:

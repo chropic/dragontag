@@ -4,8 +4,10 @@ calling convert()/thumbnail()/save(), which is what actually allocates the
 full decoded pixel buffer.
 """
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from dragontag.app.tagging import coverart
 from dragontag.app.tagging.writers import _id3common
@@ -55,3 +57,28 @@ def test_pick_and_download_skips_candidate_with_oversized_declared_dimensions(mo
     # The only candidate is rejected for an oversized declared pixel grid,
     # so no cover is returned (not a crash / huge allocation).
     assert art is None
+
+
+def test_pick_and_download_falls_back_after_oversized_candidate(monkeypatch):
+    good_data = BytesIO()
+    Image.new("RGB", (10, 10)).save(good_data, format="PNG")
+    good_data = good_data.getvalue()
+    original_open = Image.open
+
+    def open_image(stream, *args, **kwargs):
+        if stream.getvalue() == b"oversized":
+            return _FakeHugeImage()
+        return original_open(stream, *args, **kwargs)
+
+    monkeypatch.setattr("PIL.Image.open", open_image)
+
+    def fetch(url, **kwargs):
+        data = b"oversized" if url.endswith("/original") else good_data
+        return SimpleNamespace(status_code=200), data
+
+    monkeypatch.setattr(coverart, "fetch_bytes", fetch)
+    art = coverart._pick_and_download(
+        [{"image": "http://x/original", "thumbnails": {"1200": "http://x/thumbnail"}}]
+    )
+
+    assert art is not None and art.data == good_data and art.mime == "image/png"

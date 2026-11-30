@@ -130,6 +130,9 @@ the UI, while stored timestamps remain naive UTC.
 - `library/paths.py` calculates safe canonical destinations. `mover.py` performs
   verified movement. `scanner.py` indexes disk state. `organizer.py`,
   `actions.py`, `retag.py`, and `revert.py` perform user-requested operations.
+- `library/rebuild.py` validates all configured roots and audio metadata before
+  transactionally reconciling the index from Settings; it never changes audio
+  and deliberately refuses incomplete or suspicious inventories.
 - `tasks.py` owns generic execution state; `scheduler.py` decides when a known
   task type should run.
 - `contribute/musicbrainz.py` owns contribution validation, duplicate search,

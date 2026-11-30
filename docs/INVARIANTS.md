@@ -24,6 +24,14 @@ if compensation fails, report `DIVERGED` and the true path. See
 `test_mover_verify.py`, `test_revert_move_back.py`, and
 `test_bug_sweep_rollbacks.py`.
 
+Non-overwrite movement must publish without replacing a destination created
+concurrently. Cross-filesystem movement copies to a destination-side temporary
+file, verifies it before publication, and retains the source until publication
+succeeds. A link or rename can return `EXDEV` across Linux bind mounts even
+when both paths report the same device ID; fall back to a staged copy. A failed
+copy or publish must never destroy the only source, and a replacement file at
+the source path must not be unlinked as cleanup.
+
 **Resolve destination directories through one choke point.** Use
 `library/paths.py::build_destination(..., ensure_dirs=True)` for canonical
 library directories. It holds a global resolve-and-create lock so concurrent
@@ -37,6 +45,10 @@ movement did not. If a later conflict resolution changes the final location,
 repoint the audit row. Pass the pre-move path to `pipeline._upsert_track` so a
 move cannot leave a phantom index row. See `test_bug_sweep_apply_paths.py`,
 `test_bug_sweep_repo.py`, and `test_bug_sweep_library_integrity.py`.
+
+`tagging.snapshot.capture` distinguishes a readable empty tag set from a failed
+read. A failed snapshot aborts a full rewrite before any audio mutation; an
+empty snapshot is valid and remains revertable.
 
 Cleanup never deletes audio. `library.actions.cleanup_library` defaults to
 report-only and quarantines eligible leftovers under the configured quarantine
@@ -52,10 +64,15 @@ changes cannot pull new tracks onto a submitted page. Validate row-action IDs
 against the issue and current page. Do not substitute a folder-wide helper for
 a page fix: lyrics, covers, genres, and retagging are separate operations, and
 each helper must recheck its own missing-field condition and track protection
-under the path lock. Duplicate deletion is a separate, explicit permanent
-action; it must revalidate the confirmed path, duplicate membership, and
-protection under the path lock. A group ignore changes only persistent report
-state, not files or index rows.
+under the path lock. "Fetch all" selects current missing lyrics/cover/genre
+findings across pages on the server, then uses the same missing-only worker and
+protection checks. Remove a snapshot finding only after verifying its issue is
+resolved on disk; a newly written album sidecar can resolve findings for that
+directory, while embedded art resolves only that track. Release-group cover
+fallback remains gated by the explicit user setting. Duplicate deletion is a
+separate, explicit permanent action; it must revalidate the confirmed path,
+duplicate membership, and protection under the path lock. A group ignore
+changes only persistent report state, not files or index rows.
 
 Incomplete-album snapshots compare release/medium/track slots, not file counts
 or recording IDs alone. Only a fresh, complete MusicBrainz inventory and an
@@ -69,6 +86,15 @@ Unavailable roots and traversal errors fail the scan; an empty scan with indexed
 tracks or a suspicious near-total disappearance leaves those rows and job links
 untouched. Intentional library emptying must use explicit library management.
 See `test_scanner_prune.py`.
+
+The Settings index rebuild is index-only: it never mutates library audio, keeps
+track IDs, protection, and existing job links for unchanged paths. It clears
+affected health findings and marks incomplete-album snapshots stale. It
+validates every configured root and requires a readable audio header for each
+candidate, including untagged files. Unreadable roots or headers, changed
+inventories, suspicious mass disappearance, or concurrent index changes abort
+without pruning. It does not replace the database or erase job, review,
+schedule, or audit history.
 
 ## Tags and identification
 

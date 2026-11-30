@@ -227,3 +227,7 @@ def test_apply_match_records_change_and_keeps_lyrics(client, tmp_path, monkeypat
     from mutagen.wave import WAVE
     assert WAVE(str(p)).tags.getall("TIT2")[0].text == ["Old Title"]
     assert read_lyrics_bundle(p) == ("la la la", old_ttml)
+    with session() as s:
+        s.delete(s.get(Track, tid))
+        s.delete(s.get(FileChange, change.id))
+        s.commit()

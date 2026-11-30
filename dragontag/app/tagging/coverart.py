@@ -23,8 +23,7 @@ _CAA_BASE = "https://coverartarchive.org"
 _IMAGE_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB
 _JSON_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB
 # Decompression-bomb guard: a small byte stream can still declare an enormous
-# pixel grid. Check the (cheap, header-only) declared size before decoding
-# further with convert()/save(), which allocate the full pixel buffer.
+# pixel grid. Check the declared size before allocating the pixel buffer.
 _MAX_DECODE_PIXELS = 40_000_000
 
 
@@ -72,6 +71,7 @@ def _probe_image(data: bytes) -> CoverArt | None:
             w, h = im.size
             if w * h > _MAX_DECODE_PIXELS:
                 return None
+            im.load()
             if im.format == "PNG":
                 return CoverArt(data=data, mime="image/png", width=w, height=h)
             if im.format in ("JPEG", "MPO"):
@@ -87,24 +87,19 @@ def _pick_and_download(images: list[dict]) -> CoverArt | None:
     """Given CAA's ``images`` list (already filtered to ``front``), download
     the best version available. Returns ``None`` if every URL fails.
 
-    Strategy: take the first front-flagged image (CAA orders by quality) and
-    try its `image` (original) first, then progressively smaller thumbnails.
+    Try each front-flagged image in CAA order, starting with its original
+    and falling back to progressively smaller thumbnails.
     Falling back to thumbnails matters because the originals are sometimes
     enormous TIFFs that other tools can't read.
     """
-    if not images:
-        return None
-    img = images[0]
-
     candidates: list[str] = []
-    if img.get("image"):
-        candidates.append(img["image"])
-    thumbs = img.get("thumbnails", {}) or {}
-    for k in ("1200", "large", "500", "small", "250"):
-        if k in thumbs:
-            candidates.append(thumbs[k])
+    for img in images:
+        if img.get("image"):
+            candidates.append(img["image"])
+        thumbs = img.get("thumbnails") or {}
+        candidates.extend(thumbs[k] for k in ("1200", "large", "500", "small", "250") if thumbs.get(k))
 
-    for url in candidates:
+    for url in dict.fromkeys(candidates):
         try:
             # CAA image URLs redirect to archive.org mirrors, so redirects stay
             # enabled; the size cap still bounds memory use.
@@ -114,34 +109,10 @@ def _pick_and_download(images: list[dict]) -> CoverArt | None:
             )
             if r.status_code != 200:
                 continue
-            # Probe dimensions/mime via Pillow so we can store them for the
-            # ``cover.jpg`` overwrite policy. The downstream writers (and the
-            # MP4 ``covr`` atom) only understand JPEG and PNG, so anything else
-            # CAA might serve (GIF/WEBP/BMP/TIFF) is re-encoded to JPEG here —
-            # otherwise the bytes wouldn't match the declared MIME.
-            try:
-                from PIL import Image
-                with Image.open(io.BytesIO(data)) as im:
-                    w, h = im.size
-                    if w * h > _MAX_DECODE_PIXELS:
-                        # Declared pixel grid is absurd for cover art — skip
-                        # this candidate rather than risk a decode-time
-                        # decompression-bomb allocation.
-                        continue
-                    if im.format == "PNG":
-                        mime = "image/png"
-                    elif im.format in ("JPEG", "MPO"):
-                        mime = "image/jpeg"
-                    else:
-                        out = io.BytesIO()
-                        im.convert("RGB").save(out, format="JPEG", quality=90)
-                        data = out.getvalue()
-                        mime = "image/jpeg"
-            except Exception:
-                # Non-image response (unlikely but defend against it).
-                w = h = 0
-                mime = "image/jpeg"
-            return CoverArt(data=data, mime=mime, width=w, height=h)
+            # Reject non-images and oversized images, then normalize formats
+            # unsupported by the tag writers before returning the cover.
+            if cover := _probe_image(data):
+                return cover
         except (requests.RequestException, ValueError):
             # Network error or oversized response → try the next candidate URL.
             continue

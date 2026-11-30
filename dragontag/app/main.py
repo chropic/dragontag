@@ -2615,6 +2615,56 @@ def settings_update(
     return resp
 
 
+def _library_index_rebuild_state(exclude_job_id: int | None = None) -> tuple[int, int]:
+    with session() as s:
+        active_stmt = select(func.count(Job.id)).where(
+            Job.status.in_(list(_ACTIVE_JOB_STATUSES))
+        )
+        if exclude_job_id is not None:
+            active_stmt = active_stmt.where(Job.id != exclude_job_id)
+        active = s.exec(active_stmt).one() or 0
+        folder_count = s.exec(select(func.count(LibraryFolder.id))).one() or 0
+    return active, folder_count
+
+
+@app.post("/settings/rebuild-library-index")
+def settings_rebuild_library_index(
+    request: Request,
+    _: None = Depends(require_auth),
+    confirm_rebuild: str = Form(""),
+):
+    if confirm_rebuild != "1":
+        return _action_response(
+            request, "/settings", "Confirm the library-index rebuild in Settings.", "error",
+        )
+    active, folder_count = _library_index_rebuild_state()
+    if active:
+        return _action_response(
+            request, "/settings",
+            f"Library-index rebuild refused while {active} job(s) are active. Stop or wait for them first.",
+            "error",
+        )
+    if not folder_count:
+        return _action_response(request, "/settings", "No configured library folders to rebuild.", "error")
+
+    def rebuild(ctx):
+        active, _folder_count = _library_index_rebuild_state(ctx.job_id)
+        if active:
+            raise RuntimeError("Library-index rebuild refused because another job started before it began")
+        from .library.rebuild import rebuild_library_index
+        return rebuild_library_index(ctx=ctx)
+
+    job_id = tasks.run_task(
+        "library_index_rebuild", "Rebuild library index", rebuild,
+        source_path="library:index-rebuild", deduplicate=True,
+    )
+    return _action_response(
+        request, "/settings",
+        "Library index rebuild queued. Audio files are not modified; check Activity for results.",
+        job_id=job_id,
+    )
+
+
 @app.post("/settings/test-webhook")
 def settings_test_webhook(request: Request, _: None = Depends(require_auth)):
     """Fire a sample payload to the configured webhook URL."""
@@ -4087,6 +4137,11 @@ def completions_section(
                 .order_by(IncompleteAlbum.artist, IncompleteAlbum.album)
                 .offset(offset).limit(page_size)
             ).all()
+            ctx["eligible_completion_count"] = len({
+                (album.library_folder_id, album.mb_album_id)
+                for album in s.exec(select(IncompleteAlbum)).all()
+                if _album_can_complete(album)
+            })
         elif name in ("covers", "genres"):
             cat = "missing_cover" if name == "covers" else "missing_genre"
             total = s.exec(
@@ -4206,6 +4261,23 @@ def _completions_fix_track_ids(
         return [track_id] if track_id in page_ids else []
 
 
+def _completions_all_fix_track_ids(issue: str) -> list[int]:
+    """Select every current finding for one health issue, across all pages."""
+    from .models import HealthItem
+
+    with session() as s:
+        if issue == "no-lyrics":
+            stmt = select(Track.id).where(Track.has_lyrics == False).order_by(Track.id)  # noqa: E712
+        else:
+            category = "missing_cover" if issue == "covers" else "missing_genre"
+            stmt = (
+                select(HealthItem.track_id)
+                .where(HealthItem.category == category, HealthItem.track_id.is_not(None))
+                .order_by(HealthItem.track_id)
+            )
+        return list(dict.fromkeys(tid for tid in s.exec(stmt).all() if tid is not None))
+
+
 def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
     """Run only the selected health issue for the supplied track IDs."""
     from .library import actions
@@ -4213,12 +4285,15 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
 
     if issue == "no-lyrics":
         fetched = 0
+        outcomes: dict[str, int] = {}
         for i, track_id in enumerate(track_ids, 1):
             ctx.check_cancelled()
             try:
-                if actions.fetch_lyrics_for_track(
+                outcome = actions.fetch_lyrics_for_track(
                     track_id, ctx=ctx, only_missing=True,
-                ) == "fetched":
+                )
+                outcomes[outcome] = outcomes.get(outcome, 0) + 1
+                if outcome == "fetched":
                     fetched += 1
             except tasks.TaskCancelled:
                 raise
@@ -4226,6 +4301,9 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                 log.exception("completions: lyrics fetch failed for track %s", track_id)
                 ctx.log(f"Lyrics fetch failed for track {track_id}: {exc}")
             ctx.progress(i, len(track_ids))
+        for outcome, count in sorted(outcomes.items()):
+            if outcome != "fetched":
+                ctx.log(f"Lyrics not fetched: {count} track(s) {outcome.replace('_', ' ')}.")
         ctx.log(f"Lyrics fetched for {fetched}/{len(track_ids)} track(s)")
         return {"processed": len(track_ids), "fetched": fetched}
 
@@ -4257,7 +4335,7 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
 
     if issue == "covers":
         from .config import settings
-        from .tagging.coverart import fetch_for_release
+        from .tagging.coverart import fetch_for_release, fetch_for_release_group
         from .tagging.partial import write_cover
         from .library.mover import write_cover_jpg
 
@@ -4267,33 +4345,70 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
             ctx.progress(i, len(track_ids))
             with session() as s:
                 track = s.get(Track, track_id)
-                if not track or not track.mb_album_id:
+                if not track:
+                    ctx.log(f"Cover skipped for track {track_id}: track no longer exists.")
                     continue
-                path_str, mb_album_id = track.path, track.mb_album_id
+                path_str = track.path
+                mb_album_id, mb_rg_id = track.mb_album_id, track.mb_release_group_id
             path = Path(path_str)
             try:
                 with path_lock(path):
-                    if actions._track_mutation_blocked(track_id, path):
+                    blocked = actions._track_mutation_blocked(track_id, path)
+                    if blocked:
+                        ctx.log(f"Cover skipped for {path}: {blocked.replace('_', ' ')}.")
                         continue
-                    if actions._find_cover(path.parent) or actions._read_embedded_picture(path)[0]:
+                    sidecar_exists = actions._find_cover(path.parent)
+                    if sidecar_exists or actions._read_embedded_picture(path)[0]:
+                        _resolve_health_findings(
+                            "missing_cover", track_id, path.parent if sidecar_exists else None,
+                        )
+                        ctx.log(f"Cover skipped for {path}: cover art is already present.")
                         continue
-                cover = fetch_for_release(mb_album_id)
+                cover = fetch_for_release(mb_album_id) if mb_album_id else None
+                if not cover and mb_rg_id and settings().cover_allow_release_group_fallback:
+                    cover = fetch_for_release_group(mb_rg_id)
                 ctx.check_cancelled()
                 if not cover:
+                    if not mb_album_id and not mb_rg_id:
+                        ctx.log(f"Cover not found for {path}: no MusicBrainz release or release-group ID.")
+                    elif mb_rg_id and not settings().cover_allow_release_group_fallback:
+                        ctx.log(
+                            f"Cover not found for {path}: no release-specific art; "
+                            "release-group fallback is disabled in Settings."
+                        )
+                    else:
+                        ctx.log(f"Cover not found for {path}: MusicBrainz has no usable front-cover image.")
                     continue
                 with path_lock(path):
-                    if actions._track_mutation_blocked(track_id, path):
+                    blocked = actions._track_mutation_blocked(track_id, path)
+                    if blocked:
+                        ctx.log(f"Cover skipped for {path}: {blocked.replace('_', ' ')}.")
                         continue
-                    if actions._find_cover(path.parent) or actions._read_embedded_picture(path)[0]:
+                    sidecar_exists = actions._find_cover(path.parent)
+                    if sidecar_exists or actions._read_embedded_picture(path)[0]:
+                        _resolve_health_findings(
+                            "missing_cover", track_id, path.parent if sidecar_exists else None,
+                        )
+                        ctx.log(f"Cover skipped for {path}: cover art appeared while fetching.")
                         continue
                     write_cover(path, cover.data, cover.mime)
-                    with path_lock(path.parent / "cover.jpg"):
-                        write_cover_jpg(
-                            path.parent, cover.data,
-                            min_overwrite_pixels=settings().cover_min_overwrite_pixels,
-                            new_width=cover.width,
-                        )
+                    sidecar = None
+                    try:
+                        with path_lock(path.parent / "cover.jpg"):
+                            sidecar = actions._find_cover(path.parent)
+                            if not sidecar:
+                                sidecar = write_cover_jpg(
+                                    path.parent, cover.data,
+                                    min_overwrite_pixels=settings().cover_min_overwrite_pixels,
+                                    new_width=cover.width,
+                                )
+                    except Exception as exc:
+                        ctx.log(f"Cover was embedded in {path}, but sidecar write failed: {exc}")
+                    _resolve_health_findings(
+                        "missing_cover", track_id, path.parent if sidecar else None,
+                    )
                 fetched += 1
+                ctx.log(f"Fetched cover art for {path}.")
             except tasks.TaskCancelled:
                 raise
             except Exception as exc:
@@ -4312,15 +4427,25 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
         ctx.progress(i, len(track_ids))
         with session() as s:
             track = s.get(Track, track_id)
-            if not track or not (track.mb_track_id or track.mb_release_group_id):
+            if not track:
+                ctx.log(f"Genre skipped for track {track_id}: track no longer exists.")
                 continue
             path_str = track.path
             mb_track_id, mb_rg_id = track.mb_track_id, track.mb_release_group_id
         path = Path(path_str)
         try:
             with path_lock(path):
-                if actions._track_mutation_blocked(track_id, path) or read_genre(path):
+                blocked = actions._track_mutation_blocked(track_id, path)
+                if blocked:
+                    ctx.log(f"Genre skipped for {path}: {blocked.replace('_', ' ')}.")
                     continue
+                if read_genre(path):
+                    _resolve_health_findings("missing_genre", track_id)
+                    ctx.log(f"Genre skipped for {path}: a genre is already present.")
+                    continue
+            if not (mb_track_id or mb_rg_id):
+                ctx.log(f"Genre not found for {path}: no MusicBrainz recording or release-group ID.")
+                continue
             genres: list[str] = []
             if mb_track_id:
                 try:
@@ -4339,10 +4464,20 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
             ctx.check_cancelled()
             if genres:
                 with path_lock(path):
-                    if actions._track_mutation_blocked(track_id, path) or read_genre(path):
+                    blocked = actions._track_mutation_blocked(track_id, path)
+                    if blocked:
+                        ctx.log(f"Genre skipped for {path}: {blocked.replace('_', ' ')}.")
+                        continue
+                    if read_genre(path):
+                        _resolve_health_findings("missing_genre", track_id)
+                        ctx.log(f"Genre skipped for {path}: a genre appeared while fetching.")
                         continue
                     write_genre(path, genres)
+                    _resolve_health_findings("missing_genre", track_id)
                 filled += 1
+                ctx.log(f"Filled genres for {path}: {', '.join(genres)}.")
+            else:
+                ctx.log(f"No usable MusicBrainz genres were found for {path}.")
         except tasks.TaskCancelled:
             raise
         except Exception as exc:
@@ -4351,6 +4486,30 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
         ctx.progress(i, len(track_ids), item=path.name)
     ctx.log(f"Genres filled for {filled}/{len(track_ids)} track(s)")
     return {"processed": len(track_ids), "tagged": filled}
+
+
+def _resolve_health_findings(category: str, track_id: int, directory: Path | None = None) -> None:
+    """Remove only findings proven resolved by the just-completed disk check."""
+    from .models import HealthItem
+
+    matching = HealthItem.track_id == track_id
+    if directory is not None:
+        prefix = str(directory).rstrip("/") + "/"
+        matching = matching | HealthItem.path.startswith(prefix, autoescape=True)
+    with session() as s:
+        findings = s.exec(
+            select(HealthItem).where(
+                HealthItem.category == category,
+                HealthItem.track_id.is_not(None),
+                matching,
+            )
+        ).all()
+        for finding in findings:
+            if finding.track_id == track_id or (
+                directory is not None and Path(finding.path).parent == directory
+            ):
+                s.delete(finding)
+        s.commit()
 
 
 @app.post("/completions/fix/{issue}")
@@ -4403,6 +4562,159 @@ def completions_fix(
     )
     return _action_response(
         request, back, f"{label} queued for {len(ids)} track(s).", job_id=job_id,
+    )
+
+
+@app.post("/completions/fix-all/{issue}")
+def completions_fix_all(
+    issue: str,
+    request: Request,
+    _: None = Depends(require_auth),
+    confirm_all: str = Form(""),
+):
+    """Queue a missing-only fix for all current findings across report pages."""
+    if issue not in {"no-lyrics", "covers", "genres"}:
+        raise HTTPException(404)
+    back = f"/completions?{urlencode({'section': issue})}"
+    if confirm_all != "1":
+        return _action_response(
+            request, back, "Confirm the all-items action in the report page.", "error",
+        )
+    ids = _completions_all_fix_track_ids(issue)
+    if not ids:
+        return _action_response(request, back, "There are no current findings to process.", "error")
+    labels = {
+        "no-lyrics": ("fetch_lyrics", "Fetch lyrics"),
+        "covers": ("fetch_covers", "Fetch covers"),
+        "genres": ("fix_genres", "Fix genres"),
+    }
+    kind, label = labels[issue]
+    count = len(ids)
+    job_id = tasks.run_task(
+        kind,
+        f"{label} for all health findings ({count})",
+        lambda ctx: _run_completions_fix(issue, tuple(ids), ctx),
+        source_path=f"completions:all:{issue}",
+        deduplicate=True,
+    )
+    return _action_response(
+        request, back, f"{label} queued for {count} affected track(s) across all pages.",
+        job_id=job_id,
+    )
+
+
+def _album_can_complete(album: IncompleteAlbum) -> bool:
+    return (
+        album.library_folder_id is not None and bool(album.mb_album_id)
+        and not album.stale and album.inventory_complete
+        and any(slot.get("status") == "missing" for slot in (album.release_tracks_json or []))
+    )
+
+
+def _run_complete_all(album_refs: tuple[tuple[int, int, str, str], ...], ctx) -> dict:
+    """Queue eligible releases sequentially, retaining per-release completion jobs."""
+    finished = skipped = failed = 0
+    for index, (album_row_id, folder_id, release_id, title) in enumerate(album_refs, 1):
+        ctx.check_cancelled()
+        with session() as s:
+            album = s.get(IncompleteAlbum, album_row_id)
+            eligible = bool(
+                album and album.library_folder_id == folder_id
+                and album.mb_album_id == release_id and _album_can_complete(album)
+            )
+        if not eligible:
+            skipped += 1
+            ctx.log(f"Skipped {title or release_id}: report row is no longer eligible.")
+            ctx.progress(index, len(album_refs), item=title or release_id)
+            continue
+        try:
+            child_id = album_completion.queue(folder_id, release_id, title)
+        except Exception as exc:
+            failed += 1
+            ctx.log(f"Could not queue {title or release_id}: {exc}")
+            ctx.progress(index, len(album_refs), item=title or release_id)
+            continue
+
+        ctx.log(f"Queued album completion for {title or release_id} (job {child_id}).")
+        while True:
+            # A deduplicated child can predate the batch and has its own Stop control.
+            ctx.check_cancelled()
+            with session() as s:
+                child = s.get(Job, child_id)
+                status = child.status if child else None
+                error = child.error if child else None
+            if status not in _ACTIVE_JOB_STATUSES:
+                break
+            ctx.progress(index - 1, len(album_refs), item=f"Waiting: {title or release_id}")
+            time.sleep(1)
+        if status is None:
+            failed += 1
+            ctx.log(f"Album completion job {child_id} disappeared before finishing.")
+        elif status == JobStatus.error:
+            failed += 1
+            ctx.log(f"Album completion failed for {title or release_id}: {error or 'see job log'}")
+        elif status == JobStatus.skipped:
+            skipped += 1
+            ctx.log(f"Album completion stopped or skipped for {title or release_id}.")
+        else:
+            finished += 1
+            ctx.log(
+                f"Album completion job {child_id} finished. Check its log and Activity "
+                "to see which tracks entered ingest or Review."
+            )
+        ctx.progress(index, len(album_refs), item=title or release_id)
+    ctx.log(
+        f"Complete all finished: {finished} album job(s) finished, "
+        f"{skipped} skipped, {failed} failed. Completion does not mean ingest succeeded."
+    )
+    return {"albums": len(album_refs), "finished": finished, "skipped": skipped, "failed": failed}
+
+
+@app.post("/library/incomplete/complete-all")
+def library_incomplete_complete_all(
+    request: Request,
+    _: None = Depends(require_auth),
+    confirm_all: str = Form(""),
+    page: int = Form(1),
+    page_size: int = Form(50),
+):
+    if page_size not in _LIBRARY_PAGE_SIZES:
+        page_size = 50
+    back = "/completions?" + urlencode({
+        "section": "missing-tracks", "page": max(1, page), "page_size": page_size,
+    })
+    if confirm_all != "1":
+        return _action_response(
+            request, back, "Confirm the all-albums action in the report page.", "error",
+        )
+    if not album_completion.configured():
+        return _action_response(
+            request, back, "Album completion is disabled or not configured.", "error",
+        )
+    with session() as s:
+        albums = s.exec(select(IncompleteAlbum)).all()
+    refs_by_release = {
+        (album.library_folder_id, album.mb_album_id):
+        (album.id, album.library_folder_id, album.mb_album_id, album.album)
+        for album in albums
+        if album.id is not None and _album_can_complete(album)
+    }
+    refs = tuple(refs_by_release.values())
+    if not refs:
+        return _action_response(request, back, "There are no eligible albums to complete.", "error")
+    count = len(refs)
+    job_id = tasks.run_task(
+        "complete_all",
+        f"Complete all eligible albums ({count})",
+        lambda ctx: _run_complete_all(refs, ctx),
+        source_path="completions:missing-tracks:all",
+        deduplicate=True,
+    )
+    return _action_response(
+        request, back,
+        f"Completion queued for {count} eligible album(s), one at a time. "
+        "Stopping this batch prevents later albums from starting; the current album job continues.",
+        job_id=job_id,
     )
 
 

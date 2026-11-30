@@ -78,8 +78,10 @@ def test_same_physical_path_is_excluded(tmp_path):
 
 def test_duplicate_lookup_is_scoped_to_destination_library(tmp_path):
     selected = _selected_folder()
+    other_root = tmp_path / "other-library"
+    other_root.mkdir()
     other = LibraryFolder(
-        path=str(tmp_path / "other-library"),
+        path=str(other_root),
         label=f"other-{uuid.uuid4().hex}",
         enabled=True,
         priority=999,
@@ -89,21 +91,32 @@ def test_duplicate_lookup_is_scoped_to_destination_library(tmp_path):
         s.commit()
         s.refresh(other)
         other_id = other.id
-    _track(
-        other_id,
-        path=tmp_path / "other-library" / f"{uuid.uuid4().hex}.flac",
-        mb_track_id=f"rec-{uuid.uuid4().hex}",
-        artist="Artist",
-        title="Scoped song",
-        duration=1.0,
-    )
-    source = tmp_path / "drop" / "scoped.wav"
-    _wav(source)
-    tags = TrackTags(title="Scoped song", artist_display="Artist")
+    try:
+        _track(
+            other_id,
+            path=other_root / f"{uuid.uuid4().hex}.flac",
+            mb_track_id=f"rec-{uuid.uuid4().hex}",
+            artist="Artist",
+            title="Scoped song",
+            duration=1.0,
+        )
+        source = tmp_path / "drop" / "scoped.wav"
+        _wav(source)
+        tags = TrackTags(title="Scoped song", artist_display="Artist")
 
-    assert pipeline.find_library_duplicate_paths(
-        source, tags, library_root=Path(selected.path)
-    ) == []
+        assert pipeline.find_library_duplicate_paths(
+            source, tags, library_root=Path(selected.path)
+        ) == []
+    finally:
+        with session() as s:
+            for track in s.exec(select(Track).where(
+                Track.library_folder_id == other_id
+            )).all():
+                s.delete(track)
+            folder = s.get(LibraryFolder, other_id)
+            if folder:
+                s.delete(folder)
+            s.commit()
 
 
 def test_commit_gate_leaves_source_untouched_and_records_paths(tmp_path, monkeypatch):
@@ -165,6 +178,10 @@ def test_commit_gate_leaves_source_untouched_and_records_paths(tmp_path, monkeyp
         candidate = job.candidates_json["items"][0]
         assert candidate["recording_id"] == f"rec-{token}"
         assert candidate["artist"] == "Artist"
+        s.delete(job)
+        duplicate = s.exec(select(Track).where(Track.path == str(duplicate_path))).one()
+        s.delete(duplicate)
+        s.commit()
 
 
 def test_duplicate_reason_is_deliberate_second_apply_override(monkeypatch):

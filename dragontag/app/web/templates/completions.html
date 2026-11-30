@@ -11,6 +11,7 @@
   "untagged": "Untagged files",
   "tag-problems": "Tag problems"
 } %}
+{% set fetch_all_labels = {"no-lyrics": "lyrics", "covers": "covers", "genres": "genres"} %}
 {% set report_counts = {
   "missing-tracks": counts.incomplete,
   "duplicates": counts.dup_groups,
@@ -52,12 +53,22 @@
       <p class="mt-1 text-xs text-[#8a8a8a]">Live report from the current library index.</p>
       {% endif %}
     </div>
-    {% if (active_section == "no-lyrics" and 'data-page-action="no-lyrics"' in report_html)
-       or (active_section == "untagged" and 'data-page-action="untagged"' in report_html)
-       or (active_section == "covers" and 'data-page-action="covers"' in report_html)
-       or (active_section == "genres" and 'data-page-action="genres"' in report_html)
-       or (active_section in ("missing-tracks", "covers", "genres") and folders) %}
+     {% if (active_section == "no-lyrics" and 'data-page-action="no-lyrics"' in report_html)
+        or (active_section == "untagged" and 'data-page-action="untagged"' in report_html)
+        or (active_section == "covers" and 'data-page-action="covers"' in report_html)
+        or (active_section == "genres" and 'data-page-action="genres"' in report_html)
+        or (active_section in ("no-lyrics", "covers", "genres") and report_counts[active_section] > 0)
+        or (active_section in ("missing-tracks", "covers", "genres") and folders) %}
     <div class="flex flex-wrap justify-end gap-2" aria-label="Report actions">
+      {% if active_section in ("no-lyrics", "covers", "genres") and report_counts[active_section] > 0 %}
+      <form method="post" action="/completions/fix-all/{{ active_section }}"
+            onsubmit="return confirm('Process all {{ report_counts[active_section] }} affected items across every page? Existing content will not be overwritten.');">
+        <input type="hidden" name="confirm_all" value="1">
+        <button class="min-h-11 px-3 border border-[#C7F0C7] text-xs text-[#C7F0C7] hover:text-white">
+          Fetch all {{ fetch_all_labels[active_section] }}
+        </button>
+      </form>
+      {% endif %}
       {% if active_section == "no-lyrics" and 'data-page-action="no-lyrics"' in report_html %}
       <form id="page-action-no-lyrics" method="post" action="/completions/fix/no-lyrics">
         <input type="hidden" name="page_action" value="1">

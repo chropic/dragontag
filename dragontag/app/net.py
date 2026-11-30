@@ -2,12 +2,13 @@
 
 Two failure modes this module exists to prevent:
 
-* **SSRF** — when a URL originates from user input (e.g. a cover-art URL pasted
-  into the review UI), a naive ``requests.get`` lets a caller probe internal
-  services (``http://127.0.0.1``, cloud metadata at ``169.254.169.254``, RFC1918
-  hosts, ``file://`` …). ``validate_public_url`` resolves the host and refuses
-  any address that isn't publicly routable. Pair it with ``allow_redirects=False``
-  so a 30x can't bounce the request onto an internal target.
+* **SSRF screening** — for any future user-controlled URL, a naive
+  ``requests.get`` can probe internal services. ``validate_public_url`` rejects
+  non-public DNS answers, and redirects are disabled by default. This is only a
+  preflight check: it does not pin the checked address to the socket connection,
+  so it is not a complete DNS-rebinding defense and may not constrain an
+  environment-configured outbound proxy. Do not use it as the sole boundary for
+  arbitrary user URLs; prefer a host allowlist or a connection-pinned client.
 
 * **OOM** — a malicious or compromised upstream can stream gigabytes into memory.
   ``fetch_bytes`` reads the body in chunks and aborts past ``max_bytes``.
@@ -47,14 +48,7 @@ def _host_is_blocked(host: str) -> bool:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             return True
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_multicast
-            or ip.is_unspecified
-        ):
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
             return True
     return False
 
@@ -100,10 +94,12 @@ def fetch_bytes(
 ) -> tuple[requests.Response, bytes]:
     """GET *url* and return ``(response, body)`` with a hard size cap.
 
-    Pass ``validate=True`` (default) for user-supplied URLs to enforce the
-    SSRF guard; pass ``validate=False`` for fetches to trusted, hard-coded API
-    hosts. Redirects are disabled by default so the safe configuration is the
-    zero-argument one — ``validate_public_url`` only checks the *initial* host,
+    ``validate=True`` (default) performs best-effort public-address screening;
+    it does not prevent DNS rebinding or constrain an environment proxy. Do not
+    treat it as a complete security boundary for arbitrary user-supplied URLs.
+    Pass ``validate=False`` only for trusted, hard-coded API hosts. Redirects
+    are disabled by default so a 30x can't bypass the initial host check —
+    ``validate_public_url`` only checks the *initial* host,
     and a followed 30x would bounce straight past it onto an internal address.
     Trusted-host callers that genuinely need redirects (e.g. Cover Art Archive
     → archive.org mirrors) opt in explicitly. ``raise_for_status`` is

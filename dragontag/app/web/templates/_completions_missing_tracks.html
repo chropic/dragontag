@@ -1,4 +1,22 @@
 {# Snapshot: IncompleteAlbum rows (refreshed by "Find missing tracks"). #}
+{% if album_completion_enabled and eligible_completion_count %}
+<div class="mb-3 flex flex-wrap items-center justify-between gap-2 border border-[#242424] p-3">
+  <p class="text-xs text-[#8a8a8a]">
+    {{ eligible_completion_count }} eligible album(s) across all pages.
+    Stale, uncertain, and incomplete MusicBrainz inventories are excluded.
+    Qualified downloads are copied from slskd into staging and sent through normal ingest and Review gates.
+  </p>
+  <form method="post" action="/library/incomplete/complete-all"
+        onsubmit="return confirm('Search slskd for all {{ eligible_completion_count }} eligible albums, one at a time? This may use bandwidth and staging space. Stopping the batch leaves the current album job running.');">
+    <input type="hidden" name="confirm_all" value="1">
+    <input type="hidden" name="page" value="{{ page }}">
+    <input type="hidden" name="page_size" value="{{ page_size }}">
+    <button class="min-h-11 border border-[#C7F0C7] px-3 text-xs text-[#C7F0C7] hover:text-white">
+      Complete all eligible albums
+    </button>
+  </form>
+</div>
+{% endif %}
 <table class="w-full text-sm">
   <thead>
     <tr class="text-left text-[10px] uppercase tracking-widest text-[#5a5a5a] border-b border-[#1f1f1f]">

@@ -11,6 +11,8 @@ from dragontag.app import net
         "http://localhost:6379/",
         "http://169.254.169.254/latest/meta-data/",  # cloud metadata
         "http://10.0.0.5/",  # RFC1918
+        "http://100.64.0.1/",  # shared address space
+        "http://224.0.0.1/",  # multicast
         "http://192.168.1.1/",
         "http://[::1]/",  # IPv6 loopback
         "file:///etc/passwd",  # disallowed scheme

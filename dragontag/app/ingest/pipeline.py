@@ -1059,6 +1059,13 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
         job.chosen_tags_json = _tags_to_dict(tags)
         s.add(job)
         original_snapshot = snapshot.capture(src)
+        if original_snapshot is None:
+            message = "Could not snapshot original tags; refusing to rewrite file."
+            _append_log(job, message)
+            _set(job, status=JobStatus.error, error=message)
+            s.add(job)
+            s.commit()
+            return
         original_path = str(src)
 
         # ----- write tags -----

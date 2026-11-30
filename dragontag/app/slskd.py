@@ -40,7 +40,7 @@ class SlskdClient:
             "/searches",
             json={
                 "searchText": query,
-                "searchTimeout": 8,
+                "searchTimeout": 8000,  # slskd 0.26.2 passes milliseconds to Soulseek.NET.
                 "responseLimit": 40,
                 "fileLimit": 400,
             },

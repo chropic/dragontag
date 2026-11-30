@@ -199,7 +199,7 @@ def test_slskd_adapter_uses_pinned_v0_search_and_batch_contract():
 
     assert result["failures"] == []
     assert http.calls[0][1] == "http://slskd:5030/api/v0/searches"
-    assert http.calls[0][2]["json"]["searchTimeout"] >= 5
+    assert http.calls[0][2]["json"]["searchTimeout"] == 8000
     assert http.calls[1][1] == "http://slskd:5030/api/v0/transfers/downloads/batches"
     assert http.calls[1][2]["json"]["options"]["destination"].startswith(
         "dragontag-album-completion/"

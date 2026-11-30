@@ -138,7 +138,7 @@ def test_duplicate_delete_removes_audio_sidecar_and_index_row(duplicate_library)
     sidecar = audio.with_suffix(".lrc")
     sidecar.write_text("[00:01.00] lyric", encoding="utf-8")
 
-    result = duplicates.delete_duplicate_track(track_ids[0])
+    result = duplicates.delete_duplicate_track(track_ids[0], expected_path=str(audio))
 
     assert result == {"path": str(audio), "sidecar_deleted": True}
     assert not audio.exists()
@@ -147,6 +147,22 @@ def test_duplicate_delete_removes_audio_sidecar_and_index_row(duplicate_library)
     with session() as s:
         assert s.get(Track, track_ids[0]) is None
         assert s.get(Track, track_ids[1]) is not None
+
+
+def test_duplicate_delete_keeps_sidecar_shared_with_unindexed_audio(duplicate_library):
+    root, _folder_id, track_ids = duplicate_library
+    audio = root / "one.flac"
+    other_audio = root / "one.mp3"
+    other_audio.write_bytes(b"other format")
+    sidecar = audio.with_suffix(".lrc")
+    sidecar.write_text("[00:01.00] lyrics", encoding="utf-8")
+
+    result = duplicates.delete_duplicate_track(track_ids[0], expected_path=str(audio))
+
+    assert result["sidecar_deleted"] is False
+    assert not audio.exists()
+    assert other_audio.exists()
+    assert sidecar.read_text(encoding="utf-8") == "[00:01.00] lyrics"
 
 
 def test_duplicate_delete_refuses_protected_track(duplicate_library):
@@ -158,7 +174,9 @@ def test_duplicate_delete_refuses_protected_track(duplicate_library):
         s.commit()
 
     with pytest.raises(ValueError, match="Protected"):
-        duplicates.delete_duplicate_track(track_ids[0])
+        duplicates.delete_duplicate_track(
+            track_ids[0], expected_path=str(root / "one.flac"),
+        )
     assert (root / "one.flac").exists()
 
 
@@ -173,7 +191,9 @@ def test_duplicate_delete_refuses_track_outside_library_root(duplicate_library):
         s.commit()
 
     with pytest.raises(ValueError, match="outside"):
-        duplicates.delete_duplicate_track(track_ids[0])
+        duplicates.delete_duplicate_track(
+            track_ids[0], expected_path=str(outside),
+        )
     assert outside.exists()
 
 
@@ -186,7 +206,9 @@ def test_duplicate_delete_refuses_ignored_group(duplicate_library, tmp_path, mon
     duplicates.ignore_duplicate_group(group)
 
     with pytest.raises(ValueError, match="active duplicate group"):
-        duplicates.delete_duplicate_track(track_ids[0])
+        duplicates.delete_duplicate_track(
+            track_ids[0], expected_path=str(root / "one.flac"),
+        )
     assert (root / "one.flac").exists()
 
 
@@ -244,3 +266,33 @@ def test_duplicate_delete_requires_confirmation_and_runs_locked_job(
     assert (root / "one.flac").exists()
     jobs[0](SimpleNamespace(check_cancelled=lambda: None, log=lambda _line: None))
     assert not (root / "one.flac").exists()
+
+
+def test_duplicate_delete_job_refuses_track_moved_after_confirmation(
+    client, duplicate_library, monkeypatch,
+):
+    root, _folder_id, track_ids = duplicate_library
+    jobs = []
+    monkeypatch.setattr(
+        "dragontag.app.main.tasks.run_task",
+        lambda _kind, _name, fn: jobs.append(fn) or 987,
+    )
+
+    response = client.post(
+        f"/library/tracks/{track_ids[0]}/delete-duplicate",
+        data={"confirm_delete": "yes"},
+    )
+    assert response.status_code == 303
+    moved_audio = root / "moved.flac"
+    (root / "one.flac").rename(moved_audio)
+    with session() as s:
+        track = s.get(Track, track_ids[0])
+        track.path = str(moved_audio)
+        s.add(track)
+        s.commit()
+
+    with pytest.raises(ValueError, match="location changed"):
+        jobs[0](SimpleNamespace(check_cancelled=lambda: None, log=lambda _line: None))
+
+    assert moved_audio.exists()
+    assert (root / "two.flac").exists()

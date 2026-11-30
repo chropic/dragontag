@@ -4075,18 +4075,41 @@ _COMPLETIONS_FIX_SECTIONS = {"no-lyrics", "covers", "genres", "untagged"}
 
 def _completions_fix_track_ids(
     issue: str, page: int, page_size: int, track_id: int | None = None,
+    requested_track_ids: list[int] | None = None,
 ) -> list[int]:
-    """Resolve one report row or the displayed report page to exact track IDs."""
+    """Resolve a row on the current page or recheck the IDs submitted by that page."""
     from .models import HealthItem
 
     offset = (page - 1) * page_size
 
-    def requested_ids(page_ids: list[int]) -> list[int]:
-        if track_id is None:
-            return page_ids
-        return [track_id] if track_id in page_ids else []
-
     with session() as s:
+        if requested_track_ids is not None:
+            requested = list(dict.fromkeys(requested_track_ids))
+            if not requested or len(requested) > page_size:
+                return []
+            if issue == "no-lyrics":
+                eligible = set(s.exec(
+                    select(Track.id).where(
+                        Track.id.in_(requested), Track.has_lyrics == False,  # noqa: E712
+                    )
+                ).all())
+            elif issue == "untagged":
+                eligible = set(s.exec(
+                    select(Track.id).where(
+                        Track.id.in_(requested),
+                        or_(Track.mb_track_id.is_(None), Track.mb_album_id.is_(None)),
+                    )
+                ).all())
+            else:
+                category = "missing_cover" if issue == "covers" else "missing_genre"
+                eligible = set(s.exec(
+                    select(HealthItem.track_id).where(
+                        HealthItem.category == category,
+                        HealthItem.track_id.in_(requested),
+                    )
+                ).all())
+            return [tid for tid in requested if tid in eligible]
+
         if issue == "no-lyrics":
             stmt = select(Track.id).where(Track.has_lyrics == False)  # noqa: E712
             stmt = stmt.order_by(
@@ -4095,7 +4118,7 @@ def _completions_fix_track_ids(
             page_ids = [tid for tid in s.exec(
                 stmt.offset(offset).limit(page_size)
             ).all() if tid is not None]
-            return requested_ids(page_ids)
+            return [track_id] if track_id in page_ids else []
 
         if issue == "untagged":
             stmt = select(Track.id).where(
@@ -4107,7 +4130,7 @@ def _completions_fix_track_ids(
             page_ids = [tid for tid in s.exec(
                 stmt.offset(offset).limit(page_size)
             ).all() if tid is not None]
-            return requested_ids(page_ids)
+            return [track_id] if track_id in page_ids else []
 
         category = "missing_cover" if issue == "covers" else "missing_genre"
         stmt = select(HealthItem.track_id).where(
@@ -4118,7 +4141,7 @@ def _completions_fix_track_ids(
         page_ids = list(dict.fromkeys(
             tid for tid in s.exec(stmt).all() if tid is not None
         ))
-        return requested_ids(page_ids)
+        return [track_id] if track_id in page_ids else []
 
 
 def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
@@ -4269,6 +4292,7 @@ def completions_fix(
     request: Request,
     _: None = Depends(require_auth),
     track_id: int | None = Form(None),
+    track_ids: list[int] = Form(default=[]),
     page_action: str = Form(""),
     page: int = Form(1),
     page_size: int = Form(50),
@@ -4280,13 +4304,20 @@ def completions_fix(
     if page_size not in _LIBRARY_PAGE_SIZES:
         page_size = 50
     back = f"/completions?{urlencode({'section': issue, 'page': page, 'page_size': page_size})}"
-    if page_action not in {"", "1"} or (track_id is None and page_action != "1"):
+    if page_action == "1":
+        if track_id is not None or not track_ids:
+            return _action_response(
+                request, back, "Choose tracks from the current report page.", "error",
+            )
+        ids = _completions_fix_track_ids(
+            issue, page, page_size, requested_track_ids=track_ids,
+        )
+    elif page_action or track_ids or track_id is None:
         return _action_response(
             request, back, "Choose one track or the current report page.", "error",
         )
-    ids = _completions_fix_track_ids(
-        issue, page, page_size, track_id if not page_action else None,
-    )
+    else:
+        ids = _completions_fix_track_ids(issue, page, page_size, track_id)
     if not ids:
         return _action_response(request, back, "No matching tracks to process.", "error")
 
@@ -4393,7 +4424,7 @@ def library_duplicate_delete(
     job_id = tasks.run_task(
         "duplicate_delete",
         f"Permanently delete duplicate {Path(path).name}",
-        lambda ctx: delete_duplicate_track(track_id, ctx=ctx),
+        lambda ctx: delete_duplicate_track(track_id, expected_path=path, ctx=ctx),
     )
     with session() as s:
         job = s.get(Job, job_id)

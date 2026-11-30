@@ -40,6 +40,7 @@
   <input type="hidden" name="page_action" value="1">
   <input type="hidden" name="page" value="{{ page }}">
   <input type="hidden" name="page_size" value="{{ page_size }}">
+  {% for t in rows %}<input type="hidden" name="track_ids" value="{{ t.id }}">{% endfor %}
   <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Re-tag untagged files on this page</button>
   <span class="text-xs text-[#5a5a5a]">(uncertain matches land in review)</span>
 </form>

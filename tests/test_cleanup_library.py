@@ -114,6 +114,50 @@ def test_apply_preserves_content_in_audio_bearing_orphan_disc_folder(folder):
     assert not (root / ".dragontag-trash").exists()
 
 
+def test_apply_twin_merge_does_not_move_audio_or_art_inside_orphan_disc(folder):
+    fid, root = folder
+    base = root / "Artist" / "Album"
+    twin = root / "Artist" / "Album (Deluxe)"
+    _flac(base / "01 Song.flac")
+    _flac(twin / "Disc 2" / "02 Song.flac")
+    _track(fid, base / "01 Song.flac")
+    _track(fid, twin / "Disc 2" / "02 Song.flac")
+    notes = twin / "Disc 2" / "notes.nfo"
+    notes.write_bytes(b"keep with orphan disc")
+    (twin / "Disc 2" / "cover.jpg").write_bytes(b"disc cover")
+    (twin / "Disc 2" / "front.jpg").write_bytes(b"disc cover")
+
+    out = actions.cleanup_library(fid, apply=True)
+
+    assert out["twin_groups"] == 1
+    assert out["audio_moved"] == 0
+    assert (base / "01 Song.flac").exists()
+    assert (twin / "Disc 2" / "02 Song.flac").exists()
+    assert notes.read_bytes() == b"keep with orphan disc"
+    assert (twin / "Disc 2" / "cover.jpg").read_bytes() == b"disc cover"
+    assert (twin / "Disc 2" / "front.jpg").read_bytes() == b"disc cover"
+    assert not (root / ".dragontag-trash").exists()
+
+
+def test_apply_artist_twin_merge_leaves_audio_bearing_orphan_disc(folder):
+    fid, root = folder
+    target_audio = root / "Artist" / "Album" / "01 Song.flac"
+    orphan_audio = root / "artist" / "Album" / "Disc 2" / "02 Song.flac"
+    _flac(target_audio)
+    _flac(orphan_audio)
+    _track(fid, target_audio, album_artist="Artist")
+    _track(fid, orphan_audio, album_artist="artist")
+    note = orphan_audio.parent / "notes.nfo"
+    note.write_bytes(b"keep in orphan disc")
+
+    out = actions.cleanup_library(fid, apply=True)
+
+    assert out["artist_twin_groups"] == 1
+    assert orphan_audio.exists()
+    assert note.read_bytes() == b"keep in orphan disc"
+    assert not (root / "Artist" / "Album" / "Disc 2" / "02 Song.flac").exists()
+
+
 def test_report_covers_deduped_only_byte_identical(folder):
     fid, root = folder
     # base album + a twin whose folder carries three cover images: one
@@ -187,7 +231,7 @@ def test_protected_track_not_moved(folder):
     assert (root / "A" / "Album - Single" / "02. Prot.flac").exists()  # left in place
 
 
-def test_disc_subfolder_preserved_under_target(folder):
+def test_audio_in_orphan_disc_stays_in_original_tree_during_twin_merge(folder):
     fid, root = folder
     _flac(root / "A" / "Album" / "01. Song.flac")
     _flac(root / "A" / "Album - Single" / "Disc 2" / "03. B.flac")
@@ -195,7 +239,8 @@ def test_disc_subfolder_preserved_under_target(folder):
 
     actions.cleanup_library(fid, apply=True)
 
-    assert (root / "A" / "Album" / "Disc 2" / "03. B.flac").exists()
+    assert (root / "A" / "Album - Single" / "Disc 2" / "03. B.flac").exists()
+    assert not (root / "A" / "Album" / "Disc 2" / "03. B.flac").exists()
 
 
 def test_cover_election_keeps_widest(folder):

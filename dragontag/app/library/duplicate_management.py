@@ -45,7 +45,9 @@ def filter_ignored_duplicate_groups(
     return [group for group in groups if duplicate_group_key(group) not in ignored]
 
 
-def delete_duplicate_track(track_id: int, ctx=None) -> dict[str, str | bool]:
+def delete_duplicate_track(
+    track_id: int, expected_path: str, ctx=None,
+) -> dict[str, str | bool]:
     """Permanently delete one indexed duplicate and its matching .lrc sidecar.
 
     The caller must create a tracked Job for this destructive operation. Recheck
@@ -60,7 +62,9 @@ def delete_duplicate_track(track_id: int, ctx=None) -> dict[str, str | bool]:
         track = s.get(Track, track_id)
         if not track:
             raise ValueError("Track is no longer in the library.")
-        path_text = track.path
+        if track.path != expected_path:
+            raise ValueError("Track location changed after confirmation.")
+        path_text = expected_path
         folder_id = track.library_folder_id
         if track.protected:
             raise ValueError("Protected tracks cannot be permanently deleted here.")
@@ -126,18 +130,33 @@ def delete_duplicate_track(track_id: int, ctx=None) -> dict[str, str | bool]:
             raise ValueError("Track is no longer in an active duplicate group.")
 
         has_sidecar = sidecar.is_file() and not sidecar.is_symlink()
+        shared_sidecar = False
+        if has_sidecar:
+            try:
+                shared_sidecar = any(
+                    sibling != audio
+                    and sibling.stem.casefold() == audio.stem.casefold()
+                    and sibling.suffix.lower() in SUPPORTED_EXTS
+                    and sibling.is_file()
+                    for sibling in audio.parent.iterdir()
+                )
+            except OSError:
+                # Keep the sidecar if the directory cannot be checked safely.
+                shared_sidecar = True
         if ctx:
             ctx.check_cancelled()
             ctx.log(f"Permanently deleting duplicate audio: {audio}")
         audio.unlink()
         sidecar_deleted = False
-        if has_sidecar:
+        if has_sidecar and not shared_sidecar:
             try:
                 sidecar.unlink()
                 sidecar_deleted = True
             except OSError as exc:
                 if ctx:
                     ctx.log(f"Could not remove lyric sidecar {sidecar}: {exc}")
+        elif shared_sidecar and ctx:
+            ctx.log(f"Keeping shared lyric sidecar used by another audio file: {sidecar}")
         with session() as s:
             current = s.get(Track, track_id)
             if current and current.path == path_text:

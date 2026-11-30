@@ -46,14 +46,16 @@ Its quarantine must remain excluded from walks and scans. Audio-bearing orphan
 discs stay in place. Protected tracks are not moved. See
 `test_cleanup_library.py` and `test_cleanup_artist_twins.py`.
 
-**Health-page fixes are issue- and page-scoped.** Resolve page-action IDs from
-that report category and current page; validate row-action IDs against both.
-Do not substitute a folder-wide helper for a page fix: lyrics,
-covers, genres, and retagging are separate operations, and each helper must
-recheck its own missing-field condition and track protection under the path
-lock. Duplicate deletion is a separate, explicit permanent action; it must
-revalidate duplicate membership and protection under the path lock. A group
-ignore changes only persistent report state, not files or index rows.
+**Health-page fixes are issue- and page-scoped.** Page forms submit the visible
+track IDs; recheck each ID against the live issue before queueing so report
+changes cannot pull new tracks onto a submitted page. Validate row-action IDs
+against the issue and current page. Do not substitute a folder-wide helper for
+a page fix: lyrics, covers, genres, and retagging are separate operations, and
+each helper must recheck its own missing-field condition and track protection
+under the path lock. Duplicate deletion is a separate, explicit permanent
+action; it must revalidate the confirmed path, duplicate membership, and
+protection under the path lock. A group ignore changes only persistent report
+state, not files or index rows.
 
 **A library scan must prove the mount is readable before pruning rows.**
 Unavailable roots and traversal errors fail the scan; an empty scan with indexed

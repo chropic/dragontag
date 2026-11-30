@@ -829,12 +829,7 @@ def _find_dead_folders(lib_root: Path, qroot: Path | None = None, ctx=None) -> l
     from ..ingest.pipeline import SUPPORTED_EXTS
 
     dead: list[Path] = []
-    audio_orphan_discs = {
-        album / disc
-        for album, discs in _find_orphan_disc_albums(lib_root, qroot)
-        for disc in discs
-        if _count_audio(album / disc)
-    }
+    audio_orphan_discs = _audio_bearing_orphan_discs(lib_root, qroot)
     for dirpath, dirnames, filenames in os.walk(lib_root):
         d = Path(dirpath)
         if d == lib_root:
@@ -917,6 +912,17 @@ def _find_orphan_disc_albums(
             if nums and 1 not in nums:
                 orphan_albums.append((d, disc_subs))
     return orphan_albums
+
+
+def _audio_bearing_orphan_discs(
+    lib_root: Path, qroot: Path | None = None,
+) -> set[Path]:
+    return {
+        album / disc
+        for album, discs in _find_orphan_disc_albums(lib_root, qroot)
+        for disc in discs
+        if _count_audio(album / disc)
+    }
 
 
 def prune_library(folder_id: int, ctx=None) -> dict:
@@ -1036,6 +1042,20 @@ def _skip_trash(parent: Path, dirnames: list[str], qroot: Path) -> None:
         dn for dn in dirnames
         if not dn.startswith(_QUARANTINE_DIRNAME) and not _is_under(parent / dn, qroot)
     ]
+
+
+def _skip_protected_subtrees(
+    parent: Path, dirnames: list[str], protected_dirs: set[Path],
+) -> bool:
+    """Skip a protected directory and everything below it during a tree walk."""
+    if any(_is_under(parent, protected) for protected in protected_dirs):
+        dirnames[:] = []
+        return True
+    dirnames[:] = [
+        name for name in dirnames
+        if not any(_is_under(parent / name, protected) for protected in protected_dirs)
+    ]
+    return False
 
 
 def _exclude_quarantine_from_scans(qroot: Path) -> None:
@@ -1177,7 +1197,7 @@ def _dedupe_covers_in_dir(
 def _merge_twin_folder(
     s, loser: Path, target: Path, lib_root: Path, qroot: Path, run_ts: str,
     pathmap: dict, apply: bool, source_dirs: set[Path], ctx=None,
-    *, album_level: bool = True,
+    *, album_level: bool = True, protected_dirs: set[Path] | None = None,
 ) -> dict:
     """Move every file out of ``loser`` into ``target``: audio preserves its
     relative sub-path, cover art is handled conservatively (see below), and
@@ -1196,7 +1216,10 @@ def _merge_twin_folder(
     counts = {"audio_moved": 0, "quarantined": 0, "skipped_protected": 0,
               "conflicts": 0, "covers_deduped": 0}
     loser_images: list[Path] = []
-    for dp, _dn, fns in os.walk(loser):
+    for dp, dirnames, fns in os.walk(loser):
+        d = Path(dp)
+        if protected_dirs and _skip_protected_subtrees(d, dirnames, protected_dirs):
+            continue
         # The audio move below owns its matching lyric sidecar.  Remember the
         # pairs from the walk snapshot so filesystem-dependent filename order
         # cannot quarantine the .lrc before its audio file is processed.
@@ -1347,7 +1370,8 @@ def _merge_twin_folder(
 
 def _merge_artist_twins(
     s, lib_root: Path, qroot: Path, run_ts: str, pathmap: dict,
-    apply: bool, source_dirs: set[Path], result: dict, ctx=None,
+    apply: bool, source_dirs: set[Path], result: dict,
+    protected_dirs: set[Path], ctx=None,
 ) -> None:
     """Pass 0: merge top-level artist directories that fold equal
     (``fakemink`` / ``Fakemink`` — case, curly-quote and dash variants only).
@@ -1403,6 +1427,7 @@ def _merge_artist_twins(
             c = _merge_twin_folder(
                 s, loser, target, lib_root, qroot, run_ts, pathmap,
                 apply, source_dirs, ctx, album_level=False,
+                protected_dirs=protected_dirs,
             )
             for k in ("audio_moved", "quarantined", "skipped_protected",
                       "conflicts", "covers_deduped"):
@@ -1451,11 +1476,14 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
         ctx and ctx.log(f"library root does not exist: {lib_root}")
         return result
 
+    audio_orphan_discs = _audio_bearing_orphan_discs(lib_root, qroot)
+
     # 0. Artist-level case-twin merge (fakemink/Fakemink) — before the album
     #    pass so album twins are then deduped inside the single merged artist.
     with session() as s:
         _merge_artist_twins(
-            s, lib_root, qroot, run_ts, pathmap, apply, source_dirs, result, ctx
+            s, lib_root, qroot, run_ts, pathmap, apply, source_dirs, result,
+            audio_orphan_discs, ctx,
         )
         if apply and result["quarantined"]:
             quarantined_anything = True
@@ -1490,6 +1518,7 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
                     c = _merge_twin_folder(
                         s, loser, target, lib_root, qroot, run_ts, pathmap,
                         apply, source_dirs, ctx,
+                        protected_dirs=audio_orphan_discs,
                     )
                     for k in ("audio_moved", "quarantined", "skipped_protected",
                               "conflicts", "covers_deduped"):
@@ -1501,6 +1530,8 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
     for dp, dirnames, _fns in os.walk(lib_root):
         d = Path(dp)
         _skip_trash(d, dirnames, qroot)
+        if _skip_protected_subtrees(d, dirnames, audio_orphan_discs):
+            continue
         if d == lib_root:
             continue
         n = _dedupe_covers_in_dir(d, lib_root, qroot, run_ts, apply, ctx)

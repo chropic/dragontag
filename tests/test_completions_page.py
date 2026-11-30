@@ -123,10 +123,14 @@ def test_no_lyrics_and_untagged_sections(client, folder):
     fid, root = folder
     _track(fid, root / "with.flac", title="HasLyrics", artist="A", album_artist="A",
            has_lyrics=True, mb_track_id="r1", mb_album_id="rel1")
-    _track(fid, root / "without.flac", title="NoLyricsSong", artist="A",
-           album_artist="A", has_lyrics=False, mb_track_id="r2", mb_album_id="rel2")
-    _track(fid, root / "untagged.flac", title="UntaggedSong", artist="A",
-           album_artist="A", has_lyrics=True)
+    without_lyrics = _track(
+        fid, root / "without.flac", title="NoLyricsSong", artist="A",
+        album_artist="A", has_lyrics=False, mb_track_id="r2", mb_album_id="rel2",
+    )
+    untagged_id = _track(
+        fid, root / "untagged.flac", title="UntaggedSong", artist="A",
+        album_artist="A", has_lyrics=True,
+    )
 
     no_lyrics = client.get("/completions/section/no-lyrics").text
     assert "NoLyricsSong" in no_lyrics
@@ -138,8 +142,10 @@ def test_no_lyrics_and_untagged_sections(client, folder):
     assert "NoLyricsSong" not in untagged
     assert "/completions/fix/no-lyrics" in no_lyrics
     assert "Fetch lyrics for this page" in no_lyrics
+    assert f'name="track_ids" value="{without_lyrics}"' in no_lyrics
     assert "/completions/fix/untagged" in untagged
     assert "Re-tag untagged files on this page" in untagged
+    assert f'name="track_ids" value="{untagged_id}"' in untagged
 
 
 def test_duplicates_section_groups_and_duration_gate(client, folder):
@@ -171,12 +177,16 @@ def test_scan_health_snapshot_and_dismiss(client, folder):
     # Track with no genre and no art anywhere -> both categories.
     p1 = root / "Artist" / "Album" / "01.wav"
     _make_wav(p1)
-    _track(fid, p1, title="Bare", artist="A", album="Album", album_artist="A")
+    missing_cover = _track(
+        fid, p1, title="Bare", artist="A", album="Album", album_artist="A",
+    )
     # Track whose album dir has a cover.jpg -> genre finding only.
     p2 = root / "Artist" / "Covered" / "01.wav"
     _make_wav(p2)
     (p2.parent / "cover.jpg").write_bytes(b"img")
-    _track(fid, p2, title="Covered", artist="A", album="Covered", album_artist="A")
+    missing_genre = _track(
+        fid, p2, title="Covered", artist="A", album="Covered", album_artist="A",
+    )
 
     out = actions.scan_health(fid)
     assert out["missing_genre"] == 2
@@ -186,10 +196,12 @@ def test_scan_health_snapshot_and_dismiss(client, folder):
     assert "01.wav" in covers and "Covered" not in covers
     assert "/completions/fix/covers" in covers
     assert "Fetch covers for this page" in covers
+    assert f'name="track_ids" value="{missing_cover}"' in covers
     genres = client.get("/completions/section/genres").text
     assert "Covered" in genres
     assert "/completions/fix/genres" in genres
     assert "Fix genres for this page" in genres
+    assert f'name="track_ids" value="{missing_genre}"' in genres
 
     # Delete-then-insert: fixing the cover and rescanning drops the stale row.
     (p1.parent / "cover.jpg").write_bytes(b"img")
@@ -263,7 +275,10 @@ def test_page_fix_queues_only_matching_untagged_rows_on_that_page(
     page, displayed_ids = _page_containing_track(client, "untagged", second)
     response = client.post(
         "/completions/fix/untagged",
-        data={"page_action": "1", "page": str(page), "page_size": "10"},
+        data={
+            "page_action": "1", "page": str(page), "page_size": "10",
+            "track_ids": [str(track_id) for track_id in displayed_ids],
+        },
     )
 
     assert response.status_code == 303
@@ -312,11 +327,59 @@ def test_health_page_fix_is_limited_to_its_category_and_page(client, folder, mon
     page, displayed_ids = _page_containing_track(client, "covers", second)
     response = client.post(
         "/completions/fix/covers",
-        data={"page_action": "1", "page": str(page), "page_size": "10"},
+        data={
+            "page_action": "1", "page": str(page), "page_size": "10",
+            "track_ids": [str(track_id) for track_id in displayed_ids],
+        },
     )
 
     assert response.status_code == 303
     assert started == [("covers", displayed_ids)]
+
+
+def test_stale_page_fix_uses_submitted_ids_not_tracks_that_shifted_in(
+    client, folder, monkeypatch,
+):
+    fid, root = folder
+    track_ids = [
+        _track(
+            fid, root / f"stale-{i:02}.flac", title=f"Song {i}", artist="A",
+            album_artist=f"stale-page-{fid}", album="Album", has_lyrics=False,
+        )
+        for i in range(21)
+    ]
+    page, displayed_ids = _page_containing_track(client, "no-lyrics", track_ids[0])
+    changed_id = next(track_id for track_id in track_ids if track_id in displayed_ids)
+    with session() as s:
+        track = s.get(Track, changed_id)
+        track.has_lyrics = True
+        s.add(track)
+        s.commit()
+
+    started = []
+    monkeypatch.setattr(
+        main_mod, "_run_completions_fix",
+        lambda issue, ids, ctx: started.append((issue, ids)),
+    )
+    monkeypatch.setattr(
+        main_mod.tasks, "run_task",
+        lambda _kind, _name, fn: fn(None) or 123,
+    )
+
+    response = client.post(
+        "/completions/fix/no-lyrics",
+        data={
+            "page_action": "1", "page": str(page), "page_size": "10",
+            "track_ids": [str(track_id) for track_id in displayed_ids],
+        },
+    )
+
+    assert response.status_code == 303
+    assert started == [(
+        "no-lyrics",
+        tuple(track_id for track_id in displayed_ids if track_id != changed_id),
+    )]
+    assert track_ids[-1] not in started[0][1]
 
 
 def test_single_row_fix_rejects_a_track_outside_the_report_issue(client, folder, monkeypatch):

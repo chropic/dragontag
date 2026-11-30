@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Settings{% endblock %}
+{% block title %}Settings{% endblock %}
 
 {% macro hint(text) -%}
 <p class="mt-1 text-sm leading-relaxed text-[#A6B0A6]">{{ text }}</p>
@@ -317,7 +317,7 @@
         <input id="quarantine_path" name="quarantine_path" value="{{ settings.quarantine_path }}"
                placeholder="Default: <library>/.dragontag-trash"
                class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
-        {{ hint("Absolute path for dead folders and leftover non-audio files moved by Cleanup. Nothing is deleted and audio is never quarantined. Leave blank for the default location.") }}
+        {{ hint("Absolute path for dead-folder leftovers moved by Cleanup or Prune. Nothing is deleted and audio is never quarantined. Leave blank for the default location.") }}
       </div>
       <div class="space-y-1 text-base text-[#A6B0A6]" aria-live="polite">
         <p>Single-disc preview: <code id="tpl_preview" class="break-all text-[#C7F0C7]"></code></p>

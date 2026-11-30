@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Help{% endblock %}
+{% block title %}Help{% endblock %}
 {% block content %}
 <style>html { scroll-padding-top: 1rem; } section[id] { scroll-margin-top: 1rem; }</style>
 <div class="mx-auto max-w-5xl space-y-6">
@@ -13,7 +13,7 @@
 
   <div class="dt-panel p-3">
     <label for="docs-search" class="block text-base">Find in this guide</label>
-    <input type="search" id="docs-search" data-dt-search placeholder="Search topics, tasks, or settings…"
+    <input type="search" id="docs-search" placeholder="Search topics, tasks, or settings…"
            aria-controls="docs-sections" class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
   </div>
 
@@ -35,7 +35,6 @@
         <a href="#start" class="underline">Getting started</a>
         <a href="#flow" class="underline">Tagging workflow</a>
         <a href="#dashboard" class="underline">Overview</a>
-        <a href="#keyboard" class="underline">Keyboard shortcuts</a>
         <a href="#settings" class="underline">Settings</a>
         <a href="#completions" class="underline">Library Health</a>
         <a href="#review" class="underline">Review</a>
@@ -60,7 +59,7 @@
 
     <section id="import" class="space-y-3">
       <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Import files</h2>
-      <p class="text-base leading-relaxed">Use <a class="underline" href="/import">Import</a> to upload files or queue a folder visible to the container. Choose preview mode for a folder import to inspect tags and paths without changing audio. Track jobs in Activity; resolve uncertain results in Review.</p>
+      <p class="text-base leading-relaxed">Drop audio files anywhere on <a class="underline" href="/">Overview</a> to upload and queue tagging, or use its file picker. Use <a class="underline" href="/import">Import</a> to queue a folder visible to the container. Folder preview mode shows proposed tags and paths without changing audio. Track jobs in Activity; resolve uncertain results in Review.</p>
     </section>
 
     <section id="flow" class="space-y-3">
@@ -84,17 +83,6 @@
         <li><strong>Recent work</strong> — recent jobs and progress; open Activity for the full log.</li>
         <li><strong>Import</strong> — upload audio or open the re-tag workflow.</li>
         <li><strong>Library Health</strong> — coverage and findings that need attention.</li>
-      </ul>
-    </section>
-
-    <section id="keyboard" class="space-y-3">
-      <span id="keyboard-shortcuts"></span>
-      <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Keyboard shortcuts</h2>
-      <p class="text-base leading-relaxed">Terminal-style shortcuts are off by default and enabled only in this browser from the navigation menu. The preference is stored locally in the browser, not in application settings. Native Enter, Space, and Escape keep their normal behavior.</p>
-      <ul class="list-inside list-disc space-y-2 text-base">
-        <li><code>/</code> — focus the current page's search or filter field.</li>
-        <li><code>g</code> then a letter — navigate: <code>o</code> Overview, <code>t</code> Tracks, <code>r</code> Review, <code>a</code> Activity, <code>c</code> Change History, <code>h</code> Library Health, <code>s</code> Settings, <code>p</code> Schedules, <code>i</code> Import.</li>
-        <li><code>a</code> — apply the hovered Review item; <code>r</code> — requeue an eligible ingest job from its detail page. These page actions are also off unless shortcuts are enabled.</li>
       </ul>
     </section>
 
@@ -131,7 +119,7 @@
         <li><strong>Verify file integrity</strong> — open files through mutagen and report unreadable files.</li>
         <li><strong>Validate tags</strong> — report missing core tags, encoding problems, and impossible track/disc values.</li>
         <li><strong>Find duplicates</strong> — report likely duplicates by MusicBrainz recording ID or matching artist/title/duration.</li>
-        <li><strong>Prune junk and empty folders</strong> — remove OS litter and empty directories; reports dead folders and missing disc-one layouts.</li>
+        <li><strong>Prune junk and dead folders</strong> — permanently remove known OS litter, quarantine non-audio leftovers from folders with no audio, and remove empty directories. Audio-bearing orphan discs stay in place and remain reported for manual review.</li>
         <li><strong>Find missing tracks</strong> — compare local counts to release totals and refresh Library Health.</li>
       </ul>
       <p class="text-base leading-relaxed">Open a track to edit tags, protect it from overwrite, fetch lyrics, or link it to an existing album. In Library Tools, <strong>Repair TTML</strong> fixes paragraph starts across all libraries, skipping protected tracks and excluded paths. See the job log in Activity for results.</p>
@@ -161,7 +149,7 @@
 
     <section id="jobs" class="space-y-3">
       <h2 class="border-b border-[#465046] pb-2 text-lg font-semibold text-[#C7F0C7]">Maintain background work</h2>
-      <p class="text-base leading-relaxed"><a class="underline" href="/queue">Activity</a> shows queued and completed work, logs, progress, and scheduled runs. Open an activity row for details. Stop a running task when needed; completed work is kept and the task is marked skipped.</p>
+      <p class="text-base leading-relaxed"><a class="underline" href="/queue">Activity</a> shows job outcomes and logs. Running work stays at the top as you scroll; queue and completion popups disappear after about ten seconds. Stop a supported task to keep work already done and mark it skipped.</p>
       <ul class="list-inside list-disc space-y-2 text-base">
         <li><strong>Cancel all queued</strong> — mark not-yet-started jobs as skipped; running tasks are not stopped.</li>
         <li><strong>Clear done / failed records</strong> — remove job records and their unresolved review drafts. Files, Change History, and submitted contribution outcomes remain.</li>

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}dragontag | Review{% endblock %}
+{% block title %}Review{% endblock %}
 {% block content %}
 <div class="flex items-center gap-2 mb-5">
   <span class="text-[#f2e5b5]">&#9650;</span>
@@ -27,10 +27,9 @@
       <h3 class="font-bold text-sm">review items</h3>
       <span class="text-xs text-[#5a5a5a]">page {{ page }} / {{ total_pages }}</span>
     </div>
-    <form id="review-filter" method="get" action="/queue" class="flex items-center gap-2 mb-3 text-xs">
+    <form id="review-filter" method="get" action="/queue" class="flex flex-wrap items-center gap-2 mb-3 text-xs">
       <input type="hidden" name="view" value="review">
       <input type="hidden" name="page" value="1">
-      <input type="hidden" name="page_size" value="{{ page_size }}">
       <label for="review-reason-filter" class="text-[#8a8a8a]">reason</label>
       <select id="review-reason-filter" name="reason" onchange="this.form.requestSubmit()" class="min-w-0 bg-black border border-[#2a2a2a] px-2 py-1 text-[#cfcfcf]">
         <option value="" {% if selected_reason in ['', 'all'] %}selected{% endif %}>all reasons</option>
@@ -44,6 +43,7 @@
         <option value="{{ reason }}" {% if selected_reason == reason %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
+      {% include "_page_size.html" %}
       <button type="submit" class="px-2 py-1 border border-[#2a2a2a] text-[#8a8a8a] hover:text-white">filter</button>
     </form>
 
@@ -706,18 +706,6 @@ window.addEventListener('pageshow', function(e) {
       btn.textContent = btn.dataset.label;
     });
   }
-});
-
-// Opt-in terminal shortcut: apply the hovered review item.
-let dtFocusedRow = null;
-document.addEventListener('mouseover', (e) => {
-  const el = e.target.closest('.dt-review-list-item, .dt-review-item');
-  if (el) dtFocusedRow = el;
-});
-dtKeys.register('a', () => {
-  if (!dtFocusedRow) return;
-  const btn = dtFocusedRow.querySelector('.review-submit-btn');
-  if (btn) btn.click();
 });
 
 // ── Reconciled per-card presentation state ───────────────────────────────

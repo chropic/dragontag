@@ -163,14 +163,15 @@ def test_help_has_task_contents_legacy_anchors_and_current_routes(client):
     for task in ("Find &amp; fix", "Import", "Review", "Maintain", "Undo", "Schedule", "Restore", "Operator reference"):
         assert task in html
     for anchor in (
-        "start", "flow", "dashboard", "keyboard", "settings", "library",
+        "start", "flow", "dashboard", "settings", "library",
         "completions", "review", "jobs", "changes", "schedule", "backup",
-        "formatting", "reference", "keyboard-shortcuts",
+        "formatting", "reference",
     ):
         assert f'id="{anchor}"' in html
     assert 'href="/queue?view=review"' in html
     assert 'href="/queue"' in html
     assert 'href="/completions"' in html
-    assert "off by default" in html
+    assert "Keyboard shortcuts" not in html
+    assert 'href="#page-top"' in html
     assert "per-field separators" in html
     assert "per-file checksums" in html

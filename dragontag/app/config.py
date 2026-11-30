@@ -283,6 +283,10 @@ class UserSettings(BaseModel):
     # immediately re-ingested.
     scan_exclude_files: list[str] = Field(default_factory=list)
 
+    # Exact duplicate-track groups hidden from the live Library Health report.
+    # Values are stable hashes of the group's sorted indexed paths.
+    ignored_duplicate_groups: list[str] = Field(default_factory=list)
+
     # ----- logging -----
     # 0=silent, 1=errors, 2=warnings, 3=info, 4=debug. Applied at runtime by
     # logsetup.apply() on startup and whenever settings are saved.

@@ -16,6 +16,14 @@
       <td class="py-1.5 pr-3 text-[#5a5a5a] text-xs">{{ format_local(r.checked_at) }}</td>
       <td class="py-1.5 text-right whitespace-nowrap">
         <a href="/library?folder_id={{ r.library_folder_id or '' }}&amp;q={{ (r.detail_json.get("album") or '') | urlencode }}" class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline mr-2">Open album search</a>
+        {% if r.track_id %}
+        <form method="post" action="/completions/fix/covers" class="inline">
+          <input type="hidden" name="track_id" value="{{ r.track_id }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch cover</button>
+        </form>
+        {% endif %}
         <form method="post" action="/completions/item/{{ r.id }}/delete" class="inline">
           <input type="hidden" name="section" value="{{ name }}">
           <input type="hidden" name="page" value="{{ page }}">
@@ -31,7 +39,13 @@
   {% endfor %}
   </tbody>
 </table>
-{% if rows %}
-<div class="text-xs text-[#5a5a5a] mt-2">Fix: the <span class="text-[#cfcfcf]">Fetch cover art</span> helper on the Library page pulls art from the Cover Art Archive for tracks with a MusicBrainz album id.</div>
+{% if rows|selectattr("track_id")|list %}
+<form method="post" action="/completions/fix/covers" class="mt-2">
+  <input type="hidden" name="page_action" value="1">
+  <input type="hidden" name="page" value="{{ page }}">
+  <input type="hidden" name="page_size" value="{{ page_size }}">
+  {% for r in rows if r.track_id %}<input type="hidden" name="track_ids" value="{{ r.track_id }}">{% endfor %}
+  <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch covers for this page</button>
+</form>
 {% endif %}
 {% include "_completions_pager.html" %}

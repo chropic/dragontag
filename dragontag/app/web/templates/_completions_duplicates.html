@@ -10,15 +10,40 @@
       {% if g[0].mb_track_id %}<span class="text-[#5a5a5a]">(same MusicBrainz recording)</span>
       {% else %}<span class="text-[#5a5a5a]">(same artist/title, durations agree)</span>{% endif %}
     </div>
-    <ul class="text-xs text-[#8a8a8a] space-y-0.5">
+    <ul class="text-xs text-[#8a8a8a] space-y-1">
       {% for t in g %}
-      <li class="flex items-center gap-2">
+        <li class="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span class="flex-1 truncate" title="{{ t.path }}">{{ t.path }}</span>
         <span class="text-[#5a5a5a]">{{ "%d:%02d"|format((t.duration or 0)//60, (t.duration or 0)%60) }}</span>
-        <a href="/library?folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or '') | urlencode }}" class="min-h-11 inline-flex items-center text-[#cfcfcf] hover:underline shrink-0">Open track</a>
+        <a href="/library?track_id={{ t.id }}&amp;folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or '') | urlencode }}" class="min-h-11 inline-flex items-center text-[#cfcfcf] hover:underline shrink-0">Open / manage</a>
+        {% if t.protected %}
+        <span class="text-xs text-[#a6b0a6]">Protected — unprotect before deleting</span>
+        {% else %}
+        <form method="post" action="/library/tracks/{{ t.id }}/delete-duplicate"
+              class="flex flex-wrap items-center gap-2">
+          <input type="hidden" name="expected_path" value="{{ t.path }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <label class="flex min-h-11 items-center gap-2 text-xs text-[#ffb4b4]">
+            <input type="checkbox" name="confirm_delete" value="yes" required>
+            Permanently delete audio and its lyric sidecar
+          </label>
+          <button type="submit" class="min-h-11 px-2 text-[#ffb4b4] hover:underline">Delete audio permanently</button>
+        </form>
+        {% endif %}
       </li>
       {% endfor %}
     </ul>
+    <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#1f1f1f] pt-2">
+      <p class="text-xs text-[#8a8a8a]">Ignore hides this exact group from future reports. It does not change the files or library index.</p>
+      <form method="post" action="/completions/duplicates/ignore">
+        {% for t in g %}<input type="hidden" name="track_ids" value="{{ t.id }}">{% endfor %}
+        <input type="hidden" name="folder_id" value="{{ g[0].library_folder_id or '' }}">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <button type="submit" class="min-h-11 px-3 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white">Ignore this duplicate group</button>
+      </form>
+    </div>
   </div>
   {% endfor %}
 </div>

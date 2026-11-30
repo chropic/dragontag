@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}MusicBrainz contribution audit — dragontag{% endblock %}
+{% block title %}MusicBrainz Contribution Audit{% endblock %}
 {% block content %}
 {% if contribution.status in ['preflight', 'preflight_error', 'preflight_cancelled'] %}
   {% set workflow_step = 2 %}

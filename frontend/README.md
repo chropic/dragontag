@@ -6,8 +6,8 @@ identity without adding CRT effects or ornament.
 
 ## Visual contract
 
-- **Palette:** canvas `#0B0D0B`, surface `#151915`, text `#E8EEE8`, secondary
-  `#A6B0A6`, accent `#C7F0C7`, warning `#F2C879`, and danger `#FFB4B4`.
+- **Palette:** OLED-black canvas `#000`, surface `#161616`, text `#eee`,
+  secondary `#aaa`, accent `#C7F0C7`, warning `#F2C879`, and danger `#FFB4B4`.
   Verify contrast for text, field boundaries, and focus indicators.
 - **Type:** use the vendored JetBrains Mono family with IBM Plex Mono fallback.
   Keep body and form controls comfortably readable; reserve compact text for
@@ -15,18 +15,17 @@ identity without adding CRT effects or ornament.
 - **Geometry:** square corners, quiet dividers, and the 4/8/12/16/24/32px
   spacing scale. Use at most one accent-filled primary action per section.
 - **Hierarchy:** status uses words as well as color. Avoid scanlines, glow,
-  blinking cursors, oversized ASCII art, decorative meters, fixed shortcut
-  strips, and fixed notices that cover controls.
-- **Navigation:** labeled 14rem sidebar from 64rem wide; below that, a labeled
-  Menu disclosure in normal flow. Keep one main landmark, a skip link, visible
-  focus, and current-page `aria-current`.
+  blinking cursors, oversized ASCII art, and decorative meters. The running
+  task bar is sticky; informational popups dismiss after ten seconds.
+- **Navigation:** sticky 14rem sidebar from 64rem wide; below that, a labeled
+  Menu disclosure in normal flow. Keep one main landmark, visible focus,
+  current-page `aria-current`, and a footer link back to the top.
 - **Responsive behavior:** split list/inspector layouts at 80rem; narrow detail
   views include a real Back link. Reflow at 320px and 400% zoom without page
   overflow or nested scroll traps.
 
 Pages extend `dragontag/app/web/templates/base.html`; HTMX fragments use a
-leading underscore. Keep native Enter, Space, and Escape behavior. Shortcuts
-are browser-local and opt-in. Keep fonts and scripts vendored under
+leading underscore. Keep native Enter, Space, and Escape behavior. Keep fonts and scripts vendored under
 `dragontag/app/web/static`.
 
 ## Stylesheet build

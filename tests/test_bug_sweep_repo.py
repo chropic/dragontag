@@ -319,7 +319,7 @@ def test_queue_can_expand_ttml_repair_log(client):
         s.commit()
         job_id = job.id
 
-    queue = client.get("/queue?page_size=200")
+    queue = client.get("/queue?page_size=250")
     assert queue.status_code == 200
     assert f'aria-controls="log-cell-{job_id}"' in queue.text
     assert f'hx-get="/jobs/{job_id}/log" hx-target="#log-cell-{job_id}"' in queue.text

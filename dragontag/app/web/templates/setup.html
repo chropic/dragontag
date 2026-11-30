@@ -3,18 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>dragontag | First-run setup</title>
+  <title>First-Run Setup · dragontag</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/fonts/fonts.css">
   <link rel="stylesheet" href="/static/app.css">
   <style>
     :root {
       color-scheme: dark;
-      --canvas: #0B0D0B;
-      --surface: #151915;
-      --text: #E8EEE8;
-      --muted: #A6B0A6;
-      --boundary: #657065;
+      --canvas: #000;
+      --text: #eee;
+      --muted: #aaa;
+      --boundary: #707070;
       --accent: #C7F0C7;
     }
     body { background: var(--canvas); color: var(--text); }
@@ -24,7 +23,7 @@
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   </style>
 </head>
-<body class="min-h-screen bg-black p-4 font-mono text-white">
+<body id="page-top" class="min-h-screen bg-black p-4 font-mono text-white">
   <main class="mx-auto w-full max-w-xl space-y-5">
     <header class="space-y-1">
       <h1 class="text-xl font-bold"><span class="text-[#C7F0C7]">█</span> dragontag</h1>
@@ -32,11 +31,11 @@
     </header>
 
     {% if error %}
-    <p role="alert" aria-live="assertive" class="border border-[#FFB4B4] bg-[#151915] p-3 text-base text-[#FFB4B4]">{{ error }}</p>
+    <p role="alert" aria-live="assertive" class="border border-[#FFB4B4] bg-[#161616] p-3 text-base text-[#FFB4B4]">{{ error }}</p>
     {% endif %}
 
     <form method="post" action="/setup" class="space-y-5">
-      <section class="space-y-4 border border-[#657065] bg-[#151915] p-4">
+      <section class="space-y-4 border border-[#707070] bg-[#161616] p-4">
         <h2 class="text-base font-semibold">Credentials</h2>
         <div>
           <label for="username" class="block text-base">Username <span class="text-[#A6B0A6]">(from DRAGONTAG_USERNAME)</span></label>
@@ -81,8 +80,9 @@
         </p>
       </section>
 
-      <button type="submit" class="w-full border border-[#657065] bg-[#151915] px-4 text-base hover:bg-[#242a24]">Save credentials and continue to sign in</button>
+      <button type="submit" class="w-full border border-[#707070] bg-[#161616] px-4 text-base hover:bg-[#242424]">Save credentials and continue to sign in</button>
     </form>
   </main>
+  <footer class="mt-4 text-center"><a class="inline-flex min-h-11 items-center underline" href="#page-top">↑ Back to top</a></footer>
 </body>
 </html>

@@ -6,13 +6,13 @@
 @layer components {
 
   .dt-panel {
-    @apply border border-[#465046] bg-[#151915];
+    @apply border border-[#404040] bg-[#161616];
   }
   .dt-label {
-    @apply block text-xs uppercase tracking-wider text-[#A6B0A6];
+    @apply block text-xs uppercase tracking-wider text-[#aaa];
   }
   .dt-panel-focus {
-    @apply border-[#657065] bg-[#151915];
+    @apply border-[#707070] bg-[#161616];
   }
   .dt-panel-focus > .dt-label { @apply text-[#c7f0c7]; }
 }

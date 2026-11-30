@@ -16,8 +16,10 @@
       <td class="py-1.5 pr-3 text-[#8a8a8a]">{{ t.album or "?" }}</td>
       <td class="py-1.5 text-right whitespace-nowrap">
         <a href="/library?folder_id={{ t.library_folder_id or '' }}&amp;q={{ (t.title or '') | urlencode }}" class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline mr-2">Open track search</a>
-        <form method="post" action="/library/tracks/{{ t.id }}/fetch-lyrics" class="inline">
-          <input type="hidden" name="next" value="/completions?section=no-lyrics&amp;page={{ page }}&amp;page_size={{ page_size }}">
+        <form method="post" action="/completions/fix/no-lyrics" class="inline">
+          <input type="hidden" name="track_id" value="{{ t.id }}">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
           <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch lyrics</button>
         </form>
       </td>
@@ -28,6 +30,12 @@
   </tbody>
 </table>
 {% if rows %}
-<div class="text-xs text-[#5a5a5a] mt-2">Bulk option: the <span class="text-[#cfcfcf]">Fetch lyrics</span> helper on the Library page runs LRCLIB over the whole folder.</div>
+<form method="post" action="/completions/fix/no-lyrics" class="mt-2">
+  <input type="hidden" name="page_action" value="1">
+  <input type="hidden" name="page" value="{{ page }}">
+  <input type="hidden" name="page_size" value="{{ page_size }}">
+  {% for t in rows %}<input type="hidden" name="track_ids" value="{{ t.id }}">{% endfor %}
+  <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch lyrics for this page</button>
+</form>
 {% endif %}
 {% include "_completions_pager.html" %}

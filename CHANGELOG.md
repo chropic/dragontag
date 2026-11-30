@@ -4,6 +4,9 @@
 
 ## WIP - release readiness (2026-08-09)
 
+- Paginated lists offer 10, 25, 50, 100, or 250 items per page. Restored the keyboard skip link, fixed individual Health actions on pages with unlinked findings, and tightened duplicate confirmation and orphan-disc protection.
+- Drop audio directly onto Overview to queue tagging. The web UI now has an OLED-black canvas, a new favicon, clearer tab titles, sticky desktop navigation and task progress, ten-second queue/completion popups, and footer links back to the top. Removed custom keyboard shortcuts and moved global TTML repair into Tag and artwork helpers.
+
 - Lyrics lookup prefers LiriQo's native word/character timing, stores lyrics in `LYRICS` and timing separately in `LYRICS_TTML` (plus ID3 `SYLT` on MP3/WAV); timestamp syntax does not affect advisory classification, and artist-folder cleanup preserves matching `.lrc` sidecars regardless of iteration order.
 - TTML paragraph starts retain provider timing, and an all-library repair action corrects confidently fingerprinted legacy timing in embedded tags and `.ttml` sidecars while preserving legacy ID3 frames and skipping quarantine and atomic-write temporary files.
 - The Library page groups the all-library TTML repair button under Helpers & reports. Queue rows can expand job logs, and TTML repair logs each library scanned and file repaired.
@@ -21,6 +24,7 @@
 - The responsive shell groups navigation around browsing and work, with keyboard shortcuts off by default, visible focus, and in-flow status notices. Overview, native-form Import, separate Activity and Review, Library Health/Tools, the Track inspector, Change History, Settings, Schedules, Auth, and Help use consistent route context and preserve existing mutation/audit paths.
 - Version bumped to **0.2.0**. Condensed the user and frontend guides and removed repository-local Claude configuration; the tracked Git version hook is configured as described in [Versioning](docs/VERSIONING.md).
 - Restored one-off library scans and full-page album choices. Fixed Review select-all, draft state during search updates, and Stop feedback when progress switches jobs.
+- Library Health fixes submit and recheck the displayed page's track IDs. Duplicate deletion preserves shared lyric sidecars and rechecks the confirmed path; Cleanup and Prune preserve audio-bearing orphan-disc trees while quarantining dead-folder leftovers.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 

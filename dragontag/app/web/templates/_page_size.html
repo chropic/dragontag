@@ -1,0 +1,8 @@
+<label class="flex items-center gap-2">
+  Items per page
+  <select name="page_size" class="min-h-11 border border-[#2a2a2a] bg-black px-2 text-[#cfcfcf]">
+    {% for size in page_sizes %}
+    <option value="{{ size }}"{% if size == page_size %} selected{% endif %}>{{ size }}</option>
+    {% endfor %}
+  </select>
+</label>

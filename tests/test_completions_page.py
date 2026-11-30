@@ -244,6 +244,44 @@ def test_unknown_section_is_404(client):
     assert client.get("/completions/section/nope").status_code == 404
 
 
+def test_cover_row_fix_uses_same_pagination_as_report(client, folder, monkeypatch):
+    fid, root = folder
+    track_id = _track(fid, root / "target.flac")
+    with session() as s:
+        s.add_all([
+            HealthItem(category="missing_cover", library_folder_id=fid, path=f"/!{i}")
+            for i in range(10)
+        ])
+        s.add(HealthItem(
+            category="missing_cover", library_folder_id=fid,
+            path=str(root / "target.flac"), track_id=track_id,
+        ))
+        s.commit()
+    page, _ = _page_containing_track(client, "covers", track_id)
+    started = []
+    monkeypatch.setattr(main_mod.tasks, "run_task", lambda *args: started.append(args) or 123)
+
+    response = client.post("/completions/fix/covers", data={
+        "track_id": track_id, "page": page, "page_size": 10,
+    })
+
+    assert response.status_code == 303
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "/library?", "/queue?", "/queue?view=review&",
+    "/completions?section=duplicates&", "/jobs/table?",
+])
+def test_paginated_lists_offer_requested_page_sizes(client, folder, url):
+    fid, root = folder
+    _track(fid, root / "page-size.flac")
+    html = client.get(f"{url}page_size=250&folder_id={fid}").text
+    assert re.search(r'<option value="250"\s+selected', html)
+    for size in (10, 25, 50, 100):
+        assert f'<option value="{size}"' in html
+
+
 def test_page_fix_queues_only_matching_untagged_rows_on_that_page(
     client, folder, monkeypatch,
 ):

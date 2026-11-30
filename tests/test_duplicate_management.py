@@ -259,7 +259,7 @@ def test_duplicate_delete_requires_confirmation_and_runs_locked_job(
 
     queued = client.post(
         f"/library/tracks/{track_ids[0]}/delete-duplicate",
-        data={"confirm_delete": "yes", "page": "1"},
+        data={"confirm_delete": "yes", "page": "1", "expected_path": str(root / "one.flac")},
     )
     assert queued.status_code == 303
     assert len(jobs) == 1
@@ -280,7 +280,7 @@ def test_duplicate_delete_job_refuses_track_moved_after_confirmation(
 
     response = client.post(
         f"/library/tracks/{track_ids[0]}/delete-duplicate",
-        data={"confirm_delete": "yes"},
+        data={"confirm_delete": "yes", "expected_path": str(root / "one.flac")},
     )
     assert response.status_code == 303
     moved_audio = root / "moved.flac"
@@ -296,3 +296,10 @@ def test_duplicate_delete_job_refuses_track_moved_after_confirmation(
 
     assert moved_audio.exists()
     assert (root / "two.flac").exists()
+    stale = client.post(
+        f"/library/tracks/{track_ids[0]}/delete-duplicate",
+        data={"confirm_delete": "yes", "expected_path": str(root / "one.flac")},
+    )
+    assert stale.status_code == 303
+    assert "location+changed" in stale.headers["location"]
+    assert len(jobs) == 1

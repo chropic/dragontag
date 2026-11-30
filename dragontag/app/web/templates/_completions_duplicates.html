@@ -21,7 +21,7 @@
         {% else %}
         <form method="post" action="/library/tracks/{{ t.id }}/delete-duplicate"
               class="flex flex-wrap items-center gap-2">
-          <input type="hidden" name="folder_id" value="{{ t.library_folder_id or '' }}">
+          <input type="hidden" name="expected_path" value="{{ t.path }}">
           <input type="hidden" name="page" value="{{ page }}">
           <input type="hidden" name="page_size" value="{{ page_size }}">
           <label class="flex min-h-11 items-center gap-2 text-xs text-[#ffb4b4]">

@@ -1,7 +1,13 @@
 {# Shared pager for Completions section fragments. Expects: name, page,
    total, total_pages, page_size, rows-ish count already rendered above. #}
-{% if total_pages > 1 %}
-<div class="flex items-center justify-end gap-1 mt-3 text-xs text-[#5a5a5a]">
+<div class="flex flex-wrap items-center justify-between gap-2 mt-3 text-xs text-[#8a8a8a]">
+  <form method="get" action="/completions" class="flex items-center gap-2">
+    <input type="hidden" name="section" value="{{ name }}">
+    {% include "_page_size.html" %}
+    <button class="min-h-11 border border-[#2a2a2a] px-3">Apply</button>
+  </form>
+  {% if total_pages > 1 %}
+  <nav aria-label="Report pages" class="flex items-center gap-1">
   {% if page > 1 %}
   <a href="/completions?section={{ name }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}"
      hx-get="/completions/section/{{ name }}?page={{ page - 1 }}&amp;page_size={{ page_size }}"
@@ -17,5 +23,6 @@
      hx-target="#sec-{{ name }}" hx-swap="innerHTML"
      class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Next</a>
   {% endif %}
+  </nav>
+  {% endif %}
 </div>
-{% endif %}

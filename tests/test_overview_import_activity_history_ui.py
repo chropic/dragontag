@@ -57,7 +57,8 @@ def test_overview_uses_library_search_and_required_content_order(client):
     assert '<title>Overview · dragontag</title>' in page
     assert 'action="/upload" enctype="multipart/form-data"' in page
     assert 'name="return_to" value="/"' in page
-    assert "Skip to main content" not in page
+    assert 'href="#main-content"' in page
+    assert "Skip to main content" in page
 
 
 def test_import_page_has_plain_upload_and_server_folder_forms(client):
@@ -139,7 +140,7 @@ def test_activity_only_offers_requeue_for_terminal_ingest_jobs(client):
     ingest_id = _add_job(original_name="ui-ingest-requeue.mp3", kind="ingest", status=JobStatus.done)
     task_id = _add_job(original_name="ui-scan-no-requeue", kind="scan", status=JobStatus.done)
     try:
-        response = client.get("/queue", params={"page_size": 200})
+        response = client.get("/queue", params={"page_size": 250})
         assert response.status_code == 200
         page = response.text
         assert f'action="/jobs/{ingest_id}/requeue"' in page

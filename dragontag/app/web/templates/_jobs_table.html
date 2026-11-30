@@ -1,8 +1,14 @@
+{% if page_sizes is defined %}
+<form method="get" action="/jobs/table" class="mb-2 flex items-center gap-2 text-xs">
+  {% include "_page_size.html" %}
+  <button class="min-h-11 border border-[#2a2a2a] px-3">Apply</button>
+</form>
+{% endif %}
 {% if total_pages is defined and total_pages > 1 %}
 <div class="flex justify-end items-center gap-2 mb-2 text-xs text-[#5a5a5a]">
-  {% if page > 1 %}<a href="?page={{ page - 1 }}" class="hover:text-white">← prev</a>{% endif %}
+  {% if page > 1 %}<a href="?page={{ page - 1 }}&amp;page_size={{ page_size }}" class="hover:text-white">← prev</a>{% endif %}
   <span>{{ page }} / {{ total_pages }}</span>
-  {% if page < total_pages %}<a href="?page={{ page + 1 }}" class="hover:text-white">next →</a>{% endif %}
+  {% if page < total_pages %}<a href="?page={{ page + 1 }}&amp;page_size={{ page_size }}" class="hover:text-white">next →</a>{% endif %}
 </div>
 {% endif %}
 <table class="w-full text-sm">

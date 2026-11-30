@@ -892,7 +892,7 @@ def _report_dead_folders(lib_root: Path, ctx=None) -> int:
 def _find_orphan_disc_albums(
     lib_root: Path, qroot: Path | None = None
 ) -> list[tuple[Path, list[str]]]:
-    """Find album folders containing only numbered disc subfolders, but no disc 1."""
+    """Find albums with numbered disc folders but no disc 1 or loose audio."""
     from ..ingest.pipeline import SUPPORTED_EXTS
 
     orphan_albums = []
@@ -907,7 +907,7 @@ def _find_orphan_disc_albums(
             _skip_trash(d, dirnames, qroot)
         disc_subs = [c for c in dirnames if _DISC_RE.match(c)]
         direct_audio = any(Path(fn).suffix.lower() in SUPPORTED_EXTS for fn in filenames)
-        if disc_subs and len(disc_subs) == len(dirnames) and not direct_audio:
+        if disc_subs and not direct_audio:
             nums = {int(m.group(1)) for m in (_DISC_RE.match(c) for c in disc_subs) if m}
             if nums and 1 not in nums:
                 orphan_albums.append((d, disc_subs))

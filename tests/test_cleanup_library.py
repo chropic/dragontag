@@ -126,6 +126,7 @@ def test_apply_twin_merge_does_not_move_audio_or_art_inside_orphan_disc(folder):
     notes.write_bytes(b"keep with orphan disc")
     (twin / "Disc 2" / "cover.jpg").write_bytes(b"disc cover")
     (twin / "Disc 2" / "front.jpg").write_bytes(b"disc cover")
+    (twin / "Booklet").mkdir()
 
     out = actions.cleanup_library(fid, apply=True)
 

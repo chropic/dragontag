@@ -577,7 +577,6 @@ def logout(request: Request):
 # ---------------------------------------------------------------------------
 
 
-_PER_PAGE = 50
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -619,18 +618,24 @@ def dashboard(request: Request, _: None = Depends(require_auth), page: int = 1):
 
 
 @app.get("/jobs/table", response_class=HTMLResponse)
-def jobs_table(request: Request, _: None = Depends(require_auth), page: int = 1):
+def jobs_table(
+    request: Request, _: None = Depends(require_auth),
+    page: int = 1, page_size: int = 50,
+):
     """HTMX partial: just the table body, polled every 5s by the dashboard."""
     page = max(1, page)
+    if page_size not in _LIBRARY_PAGE_SIZES:
+        page_size = 50
     with session() as s:
         total = s.exec(select(func.count(Job.id))).one()
         jobs = s.exec(
             select(Job).order_by(Job.updated_at.desc())
-            .offset((page - 1) * _PER_PAGE).limit(_PER_PAGE)
+            .offset((page - 1) * page_size).limit(page_size)
         ).all()
-    total_pages = max(1, (total + _PER_PAGE - 1) // _PER_PAGE)
+    total_pages = max(1, (total + page_size - 1) // page_size)
     return templates.TemplateResponse(request, "_jobs_table.html", {
         "request": request, "jobs": jobs, "page": page, "total_pages": total_pages,
+        "page_size": page_size, "page_sizes": _LIBRARY_PAGE_SIZES,
     })
 
 
@@ -2614,7 +2619,7 @@ def settings_test_webhook(request: Request, _: None = Depends(require_auth)):
 # ---------------------------------------------------------------------------
 
 
-_LIBRARY_PAGE_SIZES = (10, 25, 50, 100, 200)
+_LIBRARY_PAGE_SIZES = (10, 25, 50, 100, 250)
 _LIBRARY_SORT_COLS = {
     "title": Track.title,
     "artist": Track.artist,
@@ -4008,7 +4013,7 @@ def completions_section(
         page_size = 50
     offset = (page - 1) * page_size
     ctx: dict[str, Any] = {"request": request, "name": name, "page": page,
-                           "page_size": page_size}
+                           "page_size": page_size, "page_sizes": _LIBRARY_PAGE_SIZES}
 
     with session() as s:
         folders = s.exec(
@@ -4135,7 +4140,6 @@ def _completions_fix_track_ids(
         category = "missing_cover" if issue == "covers" else "missing_genre"
         stmt = select(HealthItem.track_id).where(
             HealthItem.category == category,
-            HealthItem.track_id.is_not(None),
         )
         stmt = stmt.order_by(HealthItem.path, HealthItem.id).offset(offset).limit(page_size)
         page_ids = list(dict.fromkeys(
@@ -4393,6 +4397,7 @@ def completions_duplicate_ignore(
 def library_duplicate_delete(
     track_id: int, request: Request, _: None = Depends(require_auth),
     confirm_delete: str = Form(""),
+    expected_path: str = Form(""),
     page: int = Form(1), page_size: int = Form(50),
 ):
     back = _duplicate_report_url(page, page_size)
@@ -4412,6 +4417,10 @@ def library_duplicate_delete(
             "error",
         )
     track = next(track for track in group if track.id == track_id)
+    if track.path != expected_path:
+        return _action_response(
+            request, back, "Track location changed; refresh the report before deleting.", "error",
+        )
     if track.protected:
         return _action_response(
             request, back, "Unprotect this track before deleting it.", "error",

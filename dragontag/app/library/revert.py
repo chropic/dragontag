@@ -188,5 +188,6 @@ def _refresh_track(s: Session, file: Path) -> None:
     track.has_lyrics = bool(info.get("has_lyrics"))
     track.mb_track_id = info.get("mb_track_id")
     track.mb_album_id = info.get("mb_album_id")
+    track.mb_release_track_id = info.get("mb_release_track_id")
     track.mb_release_group_id = info.get("mb_release_group_id")
     s.add(track)

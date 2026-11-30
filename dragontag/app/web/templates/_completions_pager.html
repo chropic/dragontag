@@ -10,17 +10,15 @@
   <nav aria-label="Report pages" class="flex items-center gap-1">
   {% if page > 1 %}
   <a href="/completions?section={{ name }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}"
-     hx-get="/completions/section/{{ name }}?page={{ page - 1 }}&amp;page_size={{ page_size }}"
-     hx-push-url="/completions?section={{ name }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}"
-     hx-target="#sec-{{ name }}" hx-swap="innerHTML"
+     hx-get="/completions?section={{ name }}&amp;page={{ page - 1 }}&amp;page_size={{ page_size }}"
+     hx-push-url="true" hx-select="#health-report" hx-target="#health-report" hx-swap="outerHTML"
      class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Previous</a>
   {% endif %}
   <span class="px-2 text-[#cfcfcf]">{{ page }} / {{ total_pages }}</span>
   {% if page < total_pages %}
   <a href="/completions?section={{ name }}&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}"
-     hx-get="/completions/section/{{ name }}?page={{ page + 1 }}&amp;page_size={{ page_size }}"
-     hx-push-url="/completions?section={{ name }}&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}"
-     hx-target="#sec-{{ name }}" hx-swap="innerHTML"
+     hx-get="/completions?section={{ name }}&amp;page={{ page + 1 }}&amp;page_size={{ page_size }}"
+     hx-push-url="true" hx-select="#health-report" hx-target="#health-report" hx-swap="outerHTML"
      class="min-h-11 px-2 py-2 border border-[#2a2a2a] hover:text-white">Next</a>
   {% endif %}
   </nav>

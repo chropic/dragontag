@@ -86,3 +86,60 @@ def test_rename_resolution_creates_track_row_and_moves_sidecar(client, tmp_path)
             if f:
                 s.delete(f)
             s.commit()
+
+
+def test_conflict_resolution_logs_index_failure_after_move(client, tmp_path, monkeypatch):
+    with session() as s:
+        folder = LibraryFolder(path=str(tmp_path), label="lib-index-warning")
+        s.add(folder)
+        s.commit()
+        s.refresh(folder)
+        fid = folder.id
+
+    src = tmp_path / "drop" / "song.wav"
+    _make_wav(src)
+    dest = tmp_path / "Artist" / "Album" / "01. Song.wav"
+    _make_wav(dest)
+    with session() as s:
+        job = Job(
+            source_path=str(src), original_name=src.name,
+            status=JobStatus.needs_review,
+            review_reason=ReviewReason.destination_conflict,
+            destination_path=str(dest),
+        )
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        job_id = job.id
+
+    def fail_index(*_args, **_kwargs):
+        raise OSError("index unavailable")
+
+    monkeypatch.setattr(
+        "dragontag.app.library.scanner._upsert_from_disk", fail_index,
+    )
+
+    try:
+        response = client.post(
+            f"/review/{job_id}/resolve_conflict", data={"action": "rename"},
+        )
+
+        assert response.status_code == 303
+        with session() as s:
+            row = s.get(Job, job_id)
+            assert row.status == JobStatus.done
+            assert "could not be indexed" in row.log
+            assert "OSError: index unavailable" in row.log
+    finally:
+        with session() as s:
+            for track in s.exec(
+                select(Track).where(Track.library_folder_id == fid)
+            ).all():
+                s.delete(track)
+            row = s.get(Job, job_id)
+            if row:
+                s.delete(row)
+            folder = s.get(LibraryFolder, fid)
+            if folder:
+                s.delete(folder)
+            s.commit()

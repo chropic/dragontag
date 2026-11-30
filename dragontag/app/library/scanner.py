@@ -166,6 +166,7 @@ def _upsert_from_disk(s, path: Path, folder_id: int) -> Track:
         "duration": raw.get("duration"),
         "mb_track_id": raw.get("mb_track_id"),
         "mb_album_id": raw.get("mb_album_id"),
+        "mb_release_track_id": raw.get("mb_release_track_id"),
         "mb_release_group_id": raw.get("mb_release_group_id"),
         "mb_album_artist_id": raw.get("mb_album_artist_id"),
         "advisory": raw.get("advisory"),

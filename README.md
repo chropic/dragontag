@@ -77,6 +77,8 @@ Open **http://localhost:7593** and log in. First boot redirects to `/setup` if n
 | `/library` | Destination root — files land at `Album Artist/Album/[Disc N/]NN. Title.ext` |
 | `/drop` | Watched ingest folder — files dropped here are queued automatically |
 | `/config` | SQLite DB, `settings.json`, password hash, AcoustID key |
+| `/slskd-downloads` | Optional slskd completed-download directory, mounted read-only |
+| `/staging` | Optional writable staging directory for qualified album-completion copies |
 
 ### Environment variables
 
@@ -90,6 +92,12 @@ Open **http://localhost:7593** and log in. First boot redirects to `/setup` if n
 | `DRAGONTAG_LIBRARY_PATH` | Override `/library` mount |
 | `DRAGONTAG_DROP_PATH` | Override `/drop` mount |
 | `DRAGONTAG_CONFIG_PATH` | Override `/config` mount |
+| `DRAGONTAG_ALBUM_COMPLETION_ENABLED` | Enable the opt-in slskd album-completion action (default `false`) |
+| `DRAGONTAG_SLSKD_URL` | slskd base URL reachable from the dragontag container |
+| `DRAGONTAG_SLSKD_API_KEY_FILE` | Path to the slskd API-key Docker secret |
+| `DRAGONTAG_SLSKD_API_KEY` | Plaintext slskd API key if no key file is configured |
+| `DRAGONTAG_SLSKD_DOWNLOADS_PATH` | Completed-download mount (normally `/slskd-downloads`) |
+| `DRAGONTAG_STAGING_PATH` | Writable staging mount (normally `/staging`) |
 | `TZ` | Timezone for displayed timestamps *and* cron schedule interpretation, e.g. `America/New_York`. Locks the Settings UI's timezone field when set — remove it to enable the in-app override instead |
 
 > **Migration note:** Variables were renamed from the `AIO_` prefix to `DRAGONTAG_`. Update your `docker-compose.yml` accordingly.
@@ -108,6 +116,17 @@ Settings are saved atomically in `/config/settings.json`. Download or restore
 a configuration backup from Settings; a backup contains the database and
 configuration, not the audio library. Authenticated API reference:
 `/api-docs` and `/openapi.json`.
+
+Album completion targets slskd 0.26.2 and is disabled unless explicitly enabled
+and all slskd settings and mounts are present. In Compose, use host paths on
+the left side of the volume entries and container paths in
+`DRAGONTAG_SLSKD_DOWNLOADS_PATH` and `DRAGONTAG_STAGING_PATH`. The downloads
+mount is read-only; staging must be writable by dragontag. The watcher and
+library scanner exclude that downloads tree and staging's
+`dragontag-album-completion` and `.incomplete` subdirectories, even when those
+directories are visible through another bind mount. Other files in the drop
+folder are still watched. Only qualified staging copies enter ingest and Review,
+with the library folder and release track pinned.
 
 ---
 

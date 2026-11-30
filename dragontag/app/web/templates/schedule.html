@@ -57,14 +57,6 @@
             {% endfor %}
           </select>
         </label>
-        <label class="block text-base" for="schedule-source-path" x-show="type === 'retag'">
-          Source path
-          <input id="schedule-source-path" name="source_path" placeholder="/path/to/folder"
-                 class="mt-1 min-h-11 w-full border border-[#657065] bg-[#0B0D0B] px-3 text-base">
-        </label>
-        <label class="flex min-h-11 items-center gap-3 text-base" x-show="type === 'retag'">
-          <input type="checkbox" name="dry_run" class="h-4 w-4 accent-[#C7F0C7]">Dry run
-        </label>
         <label class="flex min-h-11 items-center gap-3 text-base" x-show="type === 'cleanup'">
           <input type="checkbox" name="apply" class="h-4 w-4 accent-[#C7F0C7]">Apply cleanup (merge and quarantine)
         </label>
@@ -74,8 +66,7 @@
         <summary class="min-h-11 cursor-pointer py-2 text-base">Cron examples and task effects</summary>
         <div class="space-y-3 pt-2 text-base text-[#A6B0A6]">
           <p><code>0 3 * * *</code> daily at 03:00 · <code>0 */6 * * *</code> every 6 hours · <code>0 4 * * 0</code> Sundays at 04:00 · <code>*/30 * * * *</code> every 30 minutes. These times are in {{ tz_name }}.</p>
-          <p>Scan refreshes the index; Organize moves files without re-tagging. Lyrics and cover tasks fetch and write metadata. Cleanup reports by default; Apply merges folder twins and quarantines eligible leftovers. Backup writes a configuration archive.</p>
-          <p class="text-[#FFB4B4]">Re-tag and retired batch task types are not available for new schedules.</p>
+          <p>Scan refreshes the index; Organize moves files without re-tagging. Lyrics and cover tasks fetch and write metadata. Cleanup reports by default; Apply merges folder twins and quarantines eligible leftovers. TTML repair checks all configured libraries and applies only confident timing corrections. Backup writes a configuration archive.</p>
         </div>
       </details>
       <button type="submit" class="min-h-11 border border-[#657065] bg-[#151915] px-4 text-base hover:bg-[#242a24]">Add schedule</button>

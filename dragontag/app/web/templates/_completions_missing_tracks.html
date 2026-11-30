@@ -15,13 +15,23 @@
     <tr class="border-b border-[#141414] hover:bg-[#0d0d0d] align-top">
       <td class="py-2 pr-3">
         <div class="text-[#e6e6e6]">{{ r.album }}</div>
+        {% if r.stale %}
+        <div class="text-xs text-[#ffcf8a] mt-1">Refresh to enable completion · snapshot is stale</div>
+        {% elif not r.release_tracks_json %}
+        <div class="text-xs text-[#ffcf8a] mt-1">Refresh to enable completion</div>
+        {% elif not r.inventory_complete %}
+        <div class="text-xs text-[#ffcf8a] mt-1">MusicBrainz inventory is incomplete; refresh before completion</div>
+        {% endif %}
         {% if r.missing_titles_json %}
         <details class="mt-1">
           <summary class="text-xs text-[#8a8a8a] cursor-pointer hover:text-white">
-            {{ r.missing_titles_json|length }} missing track(s)
+            {{ r.missing_titles_json|length }} missing/uncertain slot(s)
           </summary>
           <ul class="text-xs text-[#8a8a8a] mt-1 pl-4 list-disc">
-            {% for t in r.missing_titles_json %}<li>{{ t }}</li>{% endfor %}
+            {% for t in r.missing_titles_json[:50] %}<li>{{ t }}</li>{% endfor %}
+            {% if r.missing_titles_json|length > 50 %}
+            <li>… {{ r.missing_titles_json|length - 50 }} more</li>
+            {% endif %}
           </ul>
         </details>
         {% endif %}
@@ -33,6 +43,15 @@
       </td>
       <td class="py-2 pr-3 text-[#5a5a5a] text-xs">{{ format_local(r.checked_at) }}</td>
       <td class="py-2 text-right">
+        {% if album_completion_enabled and not r.stale and r.inventory_complete and r.release_tracks_json
+           and r.release_tracks_json|selectattr('status', 'equalto', 'missing')|list %}
+        <form method="post" action="/library/incomplete/{{ r.id }}/complete" class="inline"
+              onsubmit="return confirm('Search slskd for definite missing tracks? Qualified downloads will be copied into staging and passed through normal tag, quality, and Review gates.');">
+          <input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <button class="min-h-11 px-2 text-xs text-[#c7f0c7] hover:text-white">Queue completion</button>
+        </form>
+        {% endif %}
         <a href="https://musicbrainz.org/release/{{ r.mb_album_id }}" target="_blank" rel="noopener noreferrer"
            class="min-h-11 inline-flex items-center text-xs text-[#cfcfcf] hover:underline mr-2">MusicBrainz release</a>
         <form method="post" action="/library/incomplete/{{ r.id }}/delete" class="inline">

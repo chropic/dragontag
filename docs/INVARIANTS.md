@@ -57,6 +57,13 @@ action; it must revalidate the confirmed path, duplicate membership, and
 protection under the path lock. A group ignore changes only persistent report
 state, not files or index rows.
 
+Incomplete-album snapshots compare release/medium/track slots, not file counts
+or recording IDs alone. Only a fresh, complete MusicBrainz inventory and an
+unambiguous indexed slot can be reported missing; duplicate, conflicting,
+unnumbered, unavailable, or incomplete evidence is uncertain. Legacy and stale
+rows are display-only, and a failed refresh preserves the last good snapshot.
+See `test_incomplete_album.py`.
+
 **A library scan must prove the mount is readable before pruning rows.**
 Unavailable roots and traversal errors fail the scan; an empty scan with indexed
 tracks or a suspicious near-total disappearance leaves those rows and job links
@@ -132,6 +139,13 @@ Keep `_live_threads` registration and cancellation events valid until a worker
 actually finishes. The stale-job reaper must spare a live thread even when a
 long operation has not emitted a recent heartbeat. See `test_tasks_reaper.py`
 and `test_tasks_chain.py`.
+
+Opt-in album completion must refresh the exact MusicBrainz release-slot
+inventory, reject ambiguous or low-quality slskd sources, and preserve the
+download mount as read-only. Copy validated audio into dedicated staging and
+enqueue it with the exact release-track ID through the normal pinned ingest
+gates; never move or delete the source download. See
+`test_album_completion.py` and `test_incomplete_album.py`.
 
 All persisted datetimes are naive UTC from `timeutil.now_utc`. Convert only at
 display boundaries through `main._local_tz`; `scheduler._cron_tz` follows the

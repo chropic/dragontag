@@ -30,12 +30,8 @@
   </tbody>
 </table>
 {% if rows %}
-<form method="post" action="/completions/fix/no-lyrics" class="mt-2">
-  <input type="hidden" name="page_action" value="1">
-  <input type="hidden" name="page" value="{{ page }}">
-  <input type="hidden" name="page_size" value="{{ page_size }}">
-  {% for t in rows %}<input type="hidden" name="track_ids" value="{{ t.id }}">{% endfor %}
-  <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch lyrics for this page</button>
-</form>
+<div hidden data-page-action="no-lyrics">
+  {% for t in rows %}<input type="hidden" name="track_ids" value="{{ t.id }}" form="page-action-no-lyrics">{% endfor %}
+</div>
 {% endif %}
 {% include "_completions_pager.html" %}

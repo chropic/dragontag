@@ -23,6 +23,7 @@ from ..db import session
 from ..models import LibraryFolder, Track
 from ..timeutil import now_utc
 from . import filelock
+from .filters import is_acquisition_input
 from .mover import _image_width
 from .mover import move as _safe_move
 from .mover import move_lyric_sidecar as _move_lyric_sidecar
@@ -124,13 +125,17 @@ def fetch_lyrics_for_track(
                     track.advisory = advisory
                     s.add(track)
                     s.commit()
-        except Exception:
+        except Exception as e:
             log.exception("fetch-lyrics: DB sync failed for %s (lyrics already written)", path)
+            if ctx:
+                ctx.log(f"Lyrics were written but their index update failed for {path}: {e}")
     return "fetched"
 
 
 def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
     """Fetch and embed lyrics for all tracks in a folder without re-tagging."""
+    from ..tasks import TaskCancelled
+
     with session() as s:
         tracks = s.exec(select(Track).where(
             Track.library_folder_id == folder_id,
@@ -158,8 +163,12 @@ def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
             elif status in {"protected", "track_changed"}:
                 if ctx:
                     ctx.log(f"Skipped track — {status.replace('_', ' ')}")
-        except Exception:
+        except TaskCancelled:
+            raise
+        except Exception as e:
             log.exception("fetch-lyrics: failed for track %s", track_id)
+            if ctx:
+                ctx.log(f"Failed to fetch lyrics for track {track_id}: {e}")
         if ctx:
             ctx.progress(i, len(items))
     if ctx:
@@ -211,8 +220,10 @@ def fetch_covers_for_folder(folder_id: int, ctx=None) -> dict:
                             new_width=cover.width,
                         )
                 fetched_count += 1
-        except Exception:
+        except Exception as e:
             log.exception("fetch-covers: failed for %s", p)
+            if ctx:
+                ctx.log(f"Failed to fetch cover art for {p}: {e}")
         if ctx:
             ctx.progress(i, len(items))
     if ctx:
@@ -270,6 +281,8 @@ def extract_embedded_covers(folder_id: int, ctx=None) -> dict:
         except Exception as e:
             errors += 1
             log.debug("extract cover %s: %s", p, e)
+            if ctx:
+                ctx.log(f"Could not extract cover art from {p}: {e}")
     summary = {"written": written, "skipped": skipped, "errors": errors}
     log.info("extract_embedded_covers(%d): %s", folder_id, summary)
     if ctx:
@@ -499,19 +512,355 @@ def _update_track_path(s, old: str, new: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def find_missing_tracks(folder_id: int, ctx=None) -> dict:
-    """Group tracks by MusicBrainz album ID and compare local count to the MB
-    release's track count.
+def _positive_int(value: Any) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
-    Persists one ``IncompleteAlbum`` row per under-complete release (replacing
-    the folder's previous results) so the Library page's "Incomplete" tab can
-    render them later. Releases without an MB ID are skipped.
+
+def _credit_names(credit: Any) -> list[str]:
+    if not isinstance(credit, list):
+        return []
+    return [
+        str(item.get("name") or (item.get("artist") or {}).get("name"))
+        for item in credit
+        if isinstance(item, dict)
+        and (item.get("name") or (item.get("artist") or {}).get("name"))
+    ]
+
+
+def _normalize_release_slots(release_id: str, release: dict) -> tuple[list[dict], int, bool]:
+    """Keep MusicBrainz medium/track positions distinct from printed numbers."""
+    media = release.get("medium-list")
+    inventory_complete = isinstance(media, list) and bool(media)
+    if isinstance(media, list):
+        raw_medium_count = release.get("medium-count")
+        if raw_medium_count is not None:
+            try:
+                declared_medium_count = int(raw_medium_count)
+            except (TypeError, ValueError):
+                inventory_complete = False
+            else:
+                if declared_medium_count != len(media):
+                    inventory_complete = False
+    expected_count = 0
+    slots: list[dict] = []
+    seen_media: set[int] = set()
+
+    for medium in media if isinstance(media, list) else []:
+        if not isinstance(medium, dict):
+            inventory_complete = False
+            continue
+        medium_position = _positive_int(medium.get("position"))
+        if medium_position is None or medium_position in seen_media:
+            inventory_complete = False
+        if medium_position is not None:
+            seen_media.add(medium_position)
+
+        track_list = medium.get("track-list")
+        if not isinstance(track_list, list):
+            track_list = []
+            inventory_complete = False
+        track_count = _positive_int(medium.get("track-count"))
+        if track_count is None:
+            track_count = len(track_list)
+            inventory_complete = False
+        expected_count += track_count
+        if len(track_list) != track_count:
+            inventory_complete = False
+
+        by_position: dict[int, list[dict]] = {}
+        unpositioned: list[dict] = []
+        for raw_track in track_list:
+            if not isinstance(raw_track, dict):
+                inventory_complete = False
+                unpositioned.append({
+                    "release_mbid": release_id,
+                    "medium_position": medium_position,
+                    "track_position": None,
+                    "printed_track_number": None,
+                    "release_track_mbid": None,
+                    "recording_mbid": None,
+                    "title": None,
+                    "credited_artists": [],
+                    "duration_ms": None,
+                    "status": "uncertain",
+                    "reason": "invalid_musicbrainz_track",
+                })
+                continue
+            recording = raw_track.get("recording")
+            recording = recording if isinstance(recording, dict) else {}
+            position = _positive_int(raw_track.get("position"))
+            duration = (
+                _positive_int(raw_track.get("length"))
+                or _positive_int(recording.get("length"))
+            )
+            slot = {
+                "release_mbid": release_id,
+                "medium_position": medium_position,
+                "track_position": position,
+                "printed_track_number": (
+                    str(raw_track["number"]) if raw_track.get("number") is not None else None
+                ),
+                "release_track_mbid": raw_track.get("id"),
+                "recording_mbid": recording.get("id"),
+                "title": raw_track.get("title") or recording.get("title"),
+                "credited_artists": _credit_names(
+                    raw_track.get("artist-credit") or recording.get("artist-credit")
+                ),
+                "duration_ms": duration,
+                "status": "uncertain",
+                "reason": None,
+            }
+            if position is None:
+                inventory_complete = False
+                unpositioned.append(slot)
+            else:
+                by_position.setdefault(position, []).append(slot)
+
+        if set(by_position) != set(range(1, track_count + 1)):
+            inventory_complete = False
+        for position in range(1, track_count + 1):
+            at_position = by_position.get(position)
+            if not at_position:
+                slots.append({
+                    "release_mbid": release_id,
+                    "medium_position": medium_position,
+                    "track_position": position,
+                    "printed_track_number": None,
+                    "release_track_mbid": None,
+                    "recording_mbid": None,
+                    "title": None,
+                    "credited_artists": [],
+                    "duration_ms": None,
+                    "status": "uncertain",
+                    "reason": "musicbrainz_track_missing",
+                })
+            else:
+                if len(at_position) > 1:
+                    inventory_complete = False
+                    for slot in at_position:
+                        slot["reason"] = "duplicate_musicbrainz_position"
+                slots.extend(at_position)
+        slots.extend(unpositioned)
+        for position, out_of_range in by_position.items():
+            if position > track_count:
+                inventory_complete = False
+                for slot in out_of_range:
+                    slot["reason"] = "out_of_range_musicbrainz_position"
+                    slots.append(slot)
+
+    if isinstance(media, list) and seen_media != set(range(1, len(media) + 1)):
+        inventory_complete = False
+
+    release_track_ids = Counter(
+        slot["release_track_mbid"] for slot in slots if slot["release_track_mbid"]
+    )
+    for slot in slots:
+        slot["release_title"] = release.get("title")
+        if (
+            slot["release_track_mbid"]
+            and release_track_ids[slot["release_track_mbid"]] > 1
+        ):
+            inventory_complete = False
+            slot["reason"] = "duplicate_release_track_id"
+
+    slots.sort(key=lambda slot: (
+        slot["medium_position"] is None,
+        slot["medium_position"] or 0,
+        slot["track_position"] is None,
+        slot["track_position"] or 0,
+    ))
+    return slots, expected_count, inventory_complete
+
+
+def _mark_release_occupancy(
+    slots: list[dict],
+    local_tracks: list[Track],
+    inventory_complete: bool,
+    library_root: Path,
+) -> list[dict]:
+    track_id_counts = Counter(
+        slot["release_track_mbid"] for slot in slots if slot["release_track_mbid"]
+    )
+    expected_by_release_track = {
+        slot["release_track_mbid"]: slot
+        for slot in slots
+        if slot["release_track_mbid"]
+        and track_id_counts[slot["release_track_mbid"]] == 1
+        and slot["medium_position"]
+        and slot["track_position"]
+    }
+    slots_by_position: dict[tuple[int, int], list[dict]] = {}
+    for slot in slots:
+        if slot["medium_position"] and slot["track_position"]:
+            slots_by_position.setdefault(
+                (slot["medium_position"], slot["track_position"]), []
+            ).append(slot)
+    duplicate_positions = {
+        key for key, values in slots_by_position.items() if len(values) != 1
+    }
+    local_by_position: dict[tuple[int, int], list[Track]] = {}
+    local_by_release_track: dict[str, list[Track]] = {}
+    unlocated_local = False
+    conflicting_positions: set[tuple[int, int]] = set()
+    global_uncertainty = False
+    unavailable_paths: set[str] = set()
+    try:
+        resolved_root = library_root.resolve(strict=True)
+    except (OSError, RuntimeError):
+        resolved_root = None
+        global_uncertainty = True
+    single_medium = (
+        len({slot["medium_position"] for slot in slots if slot["medium_position"]}) == 1
+    )
+
+    for track in local_tracks:
+        # An absent indexed file or an unnumbered file may account for a slot
+        # that the stale index cannot currently place.
+        try:
+            local_path = Path(track.path).resolve(strict=True)
+            if (
+                resolved_root is None
+                or not local_path.is_relative_to(resolved_root)
+                or not local_path.is_file()
+            ):
+                global_uncertainty = True
+                unavailable_paths.add(track.path)
+        except (OSError, RuntimeError):
+            global_uncertainty = True
+            unavailable_paths.add(track.path)
+
+        release_track_id = track.mb_release_track_id
+        id_slot = expected_by_release_track.get(release_track_id) if release_track_id else None
+        disc = (
+            _positive_int(track.disc_num)
+            if track.disc_num is not None
+            else (1 if single_medium else None)
+        )
+        track_number = _positive_int(track.track_num)
+        if (
+            (track.disc_num is not None and disc is None)
+            or (track.track_num is not None and track_number is None)
+        ):
+            global_uncertainty = True
+            if id_slot is not None:
+                conflicting_positions.add((
+                    id_slot["medium_position"], id_slot["track_position"]
+                ))
+        position = (disc, track_number) if disc and track_number else None
+        if release_track_id:
+            if id_slot is None:
+                global_uncertainty = True
+                if position is not None:
+                    conflicting_positions.add(position)
+            else:
+                id_position = (
+                    id_slot["medium_position"], id_slot["track_position"]
+                )
+                local_by_release_track.setdefault(release_track_id, []).append(track)
+                if position is not None and position != id_position:
+                    conflicting_positions.update((position, id_position))
+                    global_uncertainty = True
+        if position is not None:
+            if position not in slots_by_position:
+                global_uncertainty = True
+            else:
+                local_by_position.setdefault(position, []).append(track)
+        elif id_slot is None:
+            unlocated_local = True
+
+    for slot in slots:
+        key = (slot["medium_position"], slot["track_position"])
+        if (
+            slot["reason"] in {
+                "duplicate_musicbrainz_position", "duplicate_release_track_id",
+                "out_of_range_musicbrainz_position",
+            }
+            or key in duplicate_positions
+            or slot["medium_position"] is None
+            or slot["track_position"] is None
+        ):
+            slot.update(status="uncertain", reason=slot["reason"] or "invalid_release_slot")
+            continue
+
+        evidence = list(local_by_position.get(key, []))
+        if slot["release_track_mbid"]:
+            evidence.extend(local_by_release_track.get(slot["release_track_mbid"], []))
+        evidence = list({track.id or track.path: track for track in evidence}.values())
+
+        contradictions = key in conflicting_positions
+        expected_recording = slot["recording_mbid"]
+        for track in evidence:
+            if track.path in unavailable_paths:
+                contradictions = True
+            if (
+                expected_recording and track.mb_track_id
+                and track.mb_track_id != expected_recording
+            ):
+                contradictions = True
+        if evidence:
+            if contradictions:
+                slot.update(status="uncertain", reason="local_slot_conflict")
+            else:
+                slot.update(status="occupied", reason="indexed_slot_match")
+        elif not inventory_complete:
+            slot.update(status="uncertain", reason="incomplete_musicbrainz_inventory")
+        elif global_uncertainty or unlocated_local:
+            slot.update(status="uncertain", reason="local_inventory_ambiguous")
+        else:
+            slot.update(status="missing", reason=None)
+
+    return slots
+
+
+def _mark_incomplete_albums_stale(folder_id: int, release_id: str | None) -> int:
+    from ..models import IncompleteAlbum
+
+    with session() as s:
+        stmt = select(IncompleteAlbum).where(
+            IncompleteAlbum.library_folder_id == folder_id
+        )
+        if release_id is not None:
+            stmt = stmt.where(IncompleteAlbum.mb_album_id == release_id)
+        rows = s.exec(stmt).all()
+        for row in rows:
+            row.stale = True
+            s.add(row)
+        s.commit()
+        return len(rows)
+
+
+def find_missing_tracks(folder_id: int, ctx=None, *, release_id: str | None = None) -> dict:
+    """Compare each indexed local release slot with its MusicBrainz release.
+
+    A missing slot is actionable only when the release response and the local
+    slot mapping are both unambiguous. Failed lookups retain the last snapshot
+    marked stale; report row IDs remain disposable.
     """
     from ..identify import musicbrainz as mbq
     from ..models import IncompleteAlbum
 
     with session() as s:
-        tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+        folder = s.get(LibraryFolder, folder_id)
+        stmt = select(Track).where(Track.library_folder_id == folder_id)
+        if release_id is not None:
+            stmt = stmt.where(Track.mb_album_id == release_id)
+        tracks = s.exec(stmt).all()
+    if folder is None:
+        count = _mark_incomplete_albums_stale(folder_id, release_id)
+        return {"missing": [], "count": count, "stale": count}
+
+    # A DB snapshot cannot prove that a missing slot is absent when its library
+    # mount is unavailable. Keep the prior report visible but non-actionable.
+    try:
+        with os.scandir(folder.path):
+            pass
+    except OSError:
+        count = _mark_incomplete_albums_stale(folder_id, release_id)
+        return {"missing": [], "count": count, "stale": count}
 
     grouped: dict[str, list[Track]] = {}
     for t in tracks:
@@ -519,7 +868,12 @@ def find_missing_tracks(folder_id: int, ctx=None) -> dict:
             continue
         grouped.setdefault(t.mb_album_id, []).append(t)
 
-    missing: list[dict] = []
+    # A crash or cancellation during the external lookups must not leave an
+    # older report looking current.
+    _mark_incomplete_albums_stale(folder_id, release_id)
+
+    snapshots: dict[str, dict] = {}
+    failed: set[str] = set()
     if ctx:
         ctx.progress(0, len(grouped))
     for i, (mb_album_id, group) in enumerate(grouped.items(), start=1):
@@ -528,61 +882,103 @@ def find_missing_tracks(folder_id: int, ctx=None) -> dict:
             ctx.progress(i, len(grouped), item=group[0].album or mb_album_id)
         try:
             rel = mbq.fetch_release(mb_album_id)
-            expected = 0
-            mb_titles: list[tuple[int, int | None, str]] = []
-            for medium in rel.get("medium-list", []) or []:
-                expected += int(medium.get("track-count") or 0)
-                disc = int(medium.get("position") or 1)
-                for tr in medium.get("track-list", []) or []:
-                    title = (tr.get("recording") or {}).get("title") or tr.get("title") or ""
-                    num = tr.get("position")
-                    mb_titles.append((disc, int(num) if num else None, title))
-            if expected and len(group) < expected:
-                # Identify which MB (disc, track) slots are absent locally so
-                # the Incomplete tab can show *what* is missing, not just counts.
-                local_nums = {(t.disc_num or 1, t.track_num) for t in group if t.track_num}
-                missing_titles = [
-                    f"{disc}-{num:02d}. {title}" if num else title
-                    for disc, num, title in mb_titles
-                    if num is None or (disc, num) not in local_nums
-                ][:50]
-                missing.append({
-                    "mb_album_id": mb_album_id,
+            if rel.get("id") and rel["id"] != mb_album_id:
+                raise ValueError("MusicBrainz returned a different release")
+            slots, expected, inventory_complete = _normalize_release_slots(mb_album_id, rel)
+            slots = _mark_release_occupancy(
+                slots, group, inventory_complete, Path(folder.path)
+            )
+            remaining = [slot for slot in slots if slot["status"] != "occupied"]
+            if remaining or not inventory_complete:
+                titles = []
+                for slot in remaining:
+                    disc, pos = slot["medium_position"], slot["track_position"]
+                    label = (
+                        f"{disc}-{pos:02d}. " if disc and pos
+                        else f"{slot['printed_track_number']}. "
+                        if slot["printed_track_number"] else ""
+                    )
+                    title = slot["title"] or "Unknown track"
+                    suffix = " (uncertain)" if slot["status"] == "uncertain" else ""
+                    titles.append(f"{label}{title}{suffix}")
+                if not inventory_complete and not titles:
+                    titles.append("MusicBrainz release inventory is incomplete (uncertain)")
+                snapshots[mb_album_id] = {
                     "album": group[0].album or mb_album_id,
                     "artist": group[0].album_artist or group[0].artist or "",
                     "local": len(group),
                     "expected": expected,
-                    "missing_titles": missing_titles,
-                })
+                    "missing_titles": titles,
+                    "release_tracks": slots,
+                    "inventory_complete": inventory_complete,
+                }
                 if ctx:
-                    ctx.log(f"{group[0].album or mb_album_id}: {len(group)}/{expected} tracks")
+                    ctx.log(
+                        f"{group[0].album or mb_album_id}: "
+                        f"{sum(slot['status'] == 'occupied' for slot in slots)}/{expected} "
+                        "release slots occupied"
+                    )
         except Exception as e:
+            failed.add(mb_album_id)
             log.debug("find_missing_tracks %s: %s", mb_album_id, e)
+            if ctx:
+                ctx.log(
+                    f"{group[0].album or mb_album_id}: MusicBrainz release lookup "
+                    f"failed ({type(e).__name__})"
+                )
 
-    # Replace this folder's previous results wholesale — stale rows for albums
-    # that are now complete must disappear.
+    if ctx:
+        ctx.check_cancelled()
+
+    # Update successful release snapshots, retain failed lookups as stale, and
+    # remove rows only for successful releases that are now complete or gone.
     with session() as s:
-        for row in s.exec(select(IncompleteAlbum).where(
-                IncompleteAlbum.library_folder_id == folder_id)).all():
-            s.delete(row)
-        for m in missing:
-            s.add(IncompleteAlbum(
-                library_folder_id=folder_id,
-                mb_album_id=m["mb_album_id"],
-                album=m["album"],
-                artist=m["artist"],
-                local_count=m["local"],
-                expected_count=m["expected"],
-                missing_titles_json=m["missing_titles"],
-            ))
+        stmt = select(IncompleteAlbum).where(
+            IncompleteAlbum.library_folder_id == folder_id
+        )
+        if release_id is not None:
+            stmt = stmt.where(IncompleteAlbum.mb_album_id == release_id)
+        current_rows = s.exec(stmt).all()
+        rows_by_release = {row.mb_album_id: row for row in current_rows}
+        for release_id, row in rows_by_release.items():
+            if release_id in failed:
+                row.stale = True
+                s.add(row)
+            elif release_id not in grouped or release_id not in snapshots:
+                s.delete(row)
+        for release_id, snapshot in snapshots.items():
+            row = rows_by_release.get(release_id)
+            if row is None:
+                row = IncompleteAlbum(
+                    library_folder_id=folder_id,
+                    mb_album_id=release_id,
+                )
+            row.album = snapshot["album"]
+            row.artist = snapshot["artist"]
+            row.local_count = snapshot["local"]
+            row.expected_count = snapshot["expected"]
+            row.missing_titles_json = snapshot["missing_titles"]
+            row.release_tracks_json = snapshot["release_tracks"]
+            row.inventory_complete = snapshot["inventory_complete"]
+            row.stale = False
+            row.checked_at = now_utc()
+            s.add(row)
         s.commit()
 
-    summary = {"missing": [
-        {k: m[k] for k in ("album", "artist", "local", "expected")} for m in missing[:200]
-    ], "count": len(missing)}
-    log.info("find_missing_tracks(%d): %s", folder_id, {"count": len(missing)})
+    summary = {
+        "missing": [
+            {k: snapshot[k] for k in ("album", "artist", "local", "expected")}
+            for snapshot in list(snapshots.values())[:200]
+        ],
+        "count": len(snapshots),
+        "stale": len(failed),
+    }
+    log.info("find_missing_tracks(%d): %s", folder_id, {"count": len(snapshots), "stale": len(failed)})
     if ctx:
-        ctx.log(f"Checked {len(grouped)} album(s): {len(missing)} incomplete — see the Library page's Incomplete tab")
+        ctx.log(
+            f"Checked {len(grouped)} album(s): {len(snapshots)} incomplete/uncertain, "
+            f"{len(failed)} stale — see the Library page's Incomplete tab"
+        )
     return summary
 
 
@@ -635,12 +1031,18 @@ def tag_advisories_for_folder(folder_id: int, ctx=None) -> dict:
                         t.has_lyrics = True
                         s2.add(t)
                         s2.commit()
-            except Exception:
+            except Exception as e:
                 log.exception(
                     "tag-advisories: DB sync failed for %s (advisory already written)", p
                 )
-        except Exception:
+                if ctx:
+                    ctx.log(
+                        f"Advisory was written but its index update failed for {p}: {e}"
+                    )
+        except Exception as e:
             log.exception("tag-advisories: failed for %s", p)
+            if ctx:
+                ctx.log(f"Failed to update advisory for {p}: {e}")
     if ctx:
         ctx.log(f"Advisory re-evaluated for {tagged}/{len(items)} track(s) with lyrics")
     return {"processed": len(items), "tagged": tagged}
@@ -697,14 +1099,18 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
                 try:
                     rec = mbq.fetch_recording(mb_track_id)
                     genres = mbq.derive_genres(rec.get("tag-list") or [])
-                except Exception:
+                except Exception as e:
                     log.exception("fix-genres: recording fetch failed for %s", p)
+                    if ctx:
+                        ctx.log(f"MusicBrainz recording genre lookup failed for {p}: {e}")
             if not genres and mb_rg_id:
                 try:
                     rg = mbq.fetch_release_group(mb_rg_id)
                     genres = mbq.derive_genres(rg.get("tag-list") or [])
-                except Exception:
+                except Exception as e:
                     log.exception("fix-genres: release-group fetch failed for %s", p)
+                    if ctx:
+                        ctx.log(f"MusicBrainz release-group genre lookup failed for {p}: {e}")
             if not genres:
                 no_data += 1
                 continue
@@ -716,8 +1122,10 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
                     continue
                 write_genre(p, genres)
             filled += 1
-        except Exception:
+        except Exception as e:
             log.exception("fix-genres: failed for %s", p)
+            if ctx:
+                ctx.log(f"Failed to write genre for {p}: {e}")
     if ctx:
         ctx.log(
             f"Genres filled for {filled}/{len(items)} track(s) "
@@ -1037,10 +1445,11 @@ def _quarantine_root(lib_root: Path) -> Path:
 
 
 def _skip_trash(parent: Path, dirnames: list[str], qroot: Path) -> None:
-    """In-place prune ``dirnames`` of the quarantine root and any .dragontag-trash."""
+    """Keep cleanup walks out of quarantine and acquisition storage."""
     dirnames[:] = [
         dn for dn in dirnames
         if not dn.startswith(_QUARANTINE_DIRNAME) and not _is_under(parent / dn, qroot)
+        and not is_acquisition_input(parent / dn)
     ]
 
 
@@ -1098,8 +1507,10 @@ def _quarantine_file(
         dest = unique_path(dest)
         with filelock.path_lock(f):
             res = _safe_move(f, dest, overwrite=False)
-    except OSError:
+    except OSError as e:
         log.exception("cleanup: quarantine failed for %s", f)
+        if ctx:
+            ctx.log(f"cleanup: could not quarantine {f}: {e}")
         return False
     if not res.moved:
         if ctx:
@@ -1173,8 +1584,10 @@ def _dedupe_covers_in_dir(
                     res = _safe_move(promoted_src, target, overwrite=False)
                 if res.moved:
                     canonical = target
-            except OSError:
+            except OSError as e:
                 log.exception("cleanup: cover promote failed for %s", promoted_src)
+                if ctx:
+                    ctx.log(f"cleanup: could not promote cover {promoted_src}: {e}")
         elif not apply:
             ctx and ctx.log(f"would promote {promoted_src.name} -> cover.jpg in {d}")
     removed = 0
@@ -1258,8 +1671,10 @@ def _merge_twin_folder(
                             res = _safe_move(src, dest, overwrite=False)
                         if res.moved:
                             _move_lyric_sidecar(src, dest)
-                except OSError:
+                except OSError as e:
                     log.exception("cleanup: audio move failed for %s", src)
+                    if ctx:
+                        ctx.log(f"cleanup: could not move audio {src}: {e}")
                     continue
                 if not res.moved:
                     ctx and ctx.log(f"cleanup: could not move {src} -> {dest}")
@@ -1293,8 +1708,10 @@ def _merge_twin_folder(
                         res = _safe_move(src, dest, overwrite=False)
                     if not res.moved:
                         ctx and ctx.log(f"cleanup: could not relocate cover {src}")
-                except OSError:
+                except OSError as e:
                     log.exception("cleanup: cover relocate failed for %s", src)
+                    if ctx:
+                        ctx.log(f"cleanup: could not relocate cover {src}: {e}")
             else:
                 if apply:
                     if _quarantine_file(src, lib_root, qroot, run_ts, ctx):
@@ -1337,13 +1754,17 @@ def _merge_twin_folder(
                                 unique_path(target / f"cover.old{target_cover.suffix}"),
                                 overwrite=False,
                             )
-                    except OSError:
+                    except OSError as e:
                         log.exception("cleanup: cover shuffle failed for %s", target_cover)
+                        if ctx:
+                            ctx.log(f"cleanup: could not move displaced cover {target_cover}: {e}")
             try:
                 with filelock.path_lock(best):
                     _safe_move(best, target / "cover.jpg", overwrite=False)
-            except OSError:
+            except OSError as e:
                 log.exception("cleanup: cover promote failed for %s", best)
+                if ctx:
+                    ctx.log(f"cleanup: could not promote cover {best}: {e}")
         # Remaining loser images: identical duplicates of the elected cover
         # are quarantined; distinct images move into the target folder.
         elected = _find_cover(target)
@@ -1363,8 +1784,10 @@ def _merge_twin_folder(
                     res = _safe_move(img, unique_path(target / img.name), overwrite=False)
                 if not res.moved:
                     ctx and ctx.log(f"cleanup: could not relocate cover {img}")
-            except OSError:
+            except OSError as e:
                 log.exception("cleanup: cover relocate failed for %s", img)
+                if ctx:
+                    ctx.log(f"cleanup: could not relocate cover {img}: {e}")
     return counts
 
 
@@ -1390,7 +1813,7 @@ def _merge_artist_twins(
     """
     groups: dict[str, list[Path]] = {}
     for d in sorted(p for p in lib_root.iterdir() if p.is_dir()):
-        if _is_under(d, qroot) or d.name.startswith(_QUARANTINE_DIRNAME):
+        if is_acquisition_input(d) or _is_under(d, qroot) or d.name.startswith(_QUARANTINE_DIRNAME):
             continue
         key = fold_text(d.name)
         if key:
@@ -1491,11 +1914,15 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
     # 1. Twin-folder merge, grouped per artist directory.
     with session() as s:
         for artist_dir in sorted(p for p in lib_root.iterdir() if p.is_dir()):
-            if _is_under(artist_dir, qroot) or artist_dir.name.startswith(_QUARANTINE_DIRNAME):
+            if (
+                is_acquisition_input(artist_dir)
+                or _is_under(artist_dir, qroot)
+                or artist_dir.name.startswith(_QUARANTINE_DIRNAME)
+            ):
                 continue
             if ctx:
                 ctx.check_cancelled()
-            albums = [p for p in artist_dir.iterdir() if p.is_dir()]
+            albums = [p for p in artist_dir.iterdir() if p.is_dir() and not is_acquisition_input(p)]
             groups: dict[str, list[Path]] = {}
             for a in albums:
                 key = album_fold_key(a.name)
@@ -1636,14 +2063,18 @@ def scan_health(folder_id: int, ctx=None) -> dict:
         try:
             if not read_genre(p):
                 missing_genre.append(t)
-        except Exception:
+        except Exception as e:
             log.debug("scan_health: unreadable genre for %s", p)
+            if ctx:
+                ctx.log(f"Could not read genre from {p}: {e}")
         has_sidecar = _dir_has_cover(p.parent)
         if not has_sidecar:
             try:
                 data, _ext = _read_embedded_picture(p)
-            except Exception:
+            except Exception as e:
                 data = None
+                if ctx:
+                    ctx.log(f"Could not read embedded cover art from {p}: {e}")
             if not data:
                 missing_cover.append((t, "no embedded art, no cover.jpg"))
 
@@ -1928,8 +2359,10 @@ def _repair_ttml_audio(
         return "repaired" if repair_embedded_ttml(path) else "unchanged"
 
 
-def repair_ttml_all_libraries(ctx=None) -> dict:
-    """Repair fingerprinted TTML paragraph starts in every configured library."""
+def repair_ttml_all_libraries(
+    ctx=None, *, folder_id: int | None = None
+) -> dict:
+    """Repair fingerprinted TTML paragraph starts in one or all library roots."""
     from ..config import settings
     from ..ingest.pipeline import SUPPORTED_EXTS
     from ..tasks import TaskCancelled
@@ -1937,7 +2370,10 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
 
     # Snapshot DB roots, then release SQLite before any directory walk.
     with session() as s:
-        roots = [Path(folder.path) for folder in s.exec(select(LibraryFolder)).all()]
+        query = select(LibraryFolder)
+        if folder_id is not None:
+            query = query.where(LibraryFolder.id == folder_id)
+        roots = [Path(folder.path) for folder in s.exec(query).all()]
 
     cfg = settings()
     stats = {
@@ -2114,6 +2550,10 @@ def repair_ttml_all_libraries(ctx=None) -> dict:
     return stats
 
 
+def repair_ttml_for_folder(folder_id: int, ctx=None) -> dict:
+    return repair_ttml_all_libraries(ctx=ctx, folder_id=folder_id)
+
+
 # ---------------------------------------------------------------------------
 # Action registry — single source of truth for the per-folder buttons on the
 # Library page. Deliberately small: the ONE tagging pass is the ingest
@@ -2152,6 +2592,10 @@ LIBRARY_ACTIONS: dict[str, tuple[str, str, Any]] = {
         "Recompute ReplayGain",
         "Compute ReplayGain album + track tags per album using rsgain or loudgain (skips if neither is installed).",
         recompute_replaygain),
+    "repair_ttml": (
+        "Repair TTML timing",
+        "Repair confidently fingerprinted paragraph starts in embedded TTML and sidecars in this folder.",
+        repair_ttml_for_folder),
     "verify_integrity": (
         "Verify file integrity",
         "Read every audio file via mutagen and report any that fail to decode.",

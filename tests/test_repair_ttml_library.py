@@ -163,6 +163,25 @@ def test_repairs_all_roots_unindexed_audio_and_sidecars_once_on_overlapping_root
     assert rerun["unchanged"] == 4
 
 
+def test_repair_can_be_limited_to_the_selected_library_folder(
+    library_roots, monkeypatch
+):
+    roots, ids = library_roots
+    first = roots[0] / "first.flac"
+    second = roots[1] / "second.flac"
+    first.write_bytes(b"old audio")
+    second.write_bytes(b"old audio")
+    _repair_fakes(monkeypatch)
+    _settings(monkeypatch)
+
+    result = actions.repair_ttml_all_libraries(folder_id=ids[0])
+
+    assert result["scanned"] == 1
+    assert result["repaired_audio"] == 1
+    assert first.read_bytes() == b"new audio"
+    assert second.read_bytes() == b"old audio"
+
+
 def test_protection_and_scan_filters_skip_audio_sidecars_and_directories(
     library_roots, monkeypatch
 ):

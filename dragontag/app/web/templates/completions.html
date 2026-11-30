@@ -40,7 +40,7 @@
   {% endfor %}
 </nav>
 
-<section class="border border-[#242424] bg-[#0a0a0a] p-4" aria-labelledby="active-report-title">
+<section id="health-report" class="border border-[#242424] bg-[#0a0a0a] p-4" aria-labelledby="active-report-title">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div>
       <h2 id="active-report-title" class="font-bold text-sm">{{ report_labels[active_section] }}</h2>
@@ -52,8 +52,44 @@
       <p class="mt-1 text-xs text-[#8a8a8a]">Live report from the current library index.</p>
       {% endif %}
     </div>
-    {% if active_section in ("missing-tracks", "covers", "genres") and folders %}
-    <div class="flex flex-wrap gap-2" aria-label="Refresh this report">
+    {% if (active_section == "no-lyrics" and 'data-page-action="no-lyrics"' in report_html)
+       or (active_section == "untagged" and 'data-page-action="untagged"' in report_html)
+       or (active_section == "covers" and 'data-page-action="covers"' in report_html)
+       or (active_section == "genres" and 'data-page-action="genres"' in report_html)
+       or (active_section in ("missing-tracks", "covers", "genres") and folders) %}
+    <div class="flex flex-wrap justify-end gap-2" aria-label="Report actions">
+      {% if active_section == "no-lyrics" and 'data-page-action="no-lyrics"' in report_html %}
+      <form id="page-action-no-lyrics" method="post" action="/completions/fix/no-lyrics">
+        <input type="hidden" name="page_action" value="1">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch lyrics for this page</button>
+      </form>
+      {% elif active_section == "untagged" and 'data-page-action="untagged"' in report_html %}
+      <form id="page-action-untagged" method="post" action="/completions/fix/untagged">
+        <input type="hidden" name="page_action" value="1">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Re-tag untagged files on this page</button>
+        <span class="text-xs text-[#5a5a5a]">(uncertain matches land in review)</span>
+      </form>
+      {% elif active_section == "covers" and 'data-page-action="covers"' in report_html %}
+      <form id="page-action-covers" method="post" action="/completions/fix/covers">
+        <input type="hidden" name="page_action" value="1">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fetch covers for this page</button>
+      </form>
+      {% elif active_section == "genres" and 'data-page-action="genres"' in report_html %}
+      <form id="page-action-genres" method="post" action="/completions/fix/genres">
+        <input type="hidden" name="page_action" value="1">
+        <input type="hidden" name="page" value="{{ page }}">
+        <input type="hidden" name="page_size" value="{{ page_size }}">
+        <button class="min-h-11 px-2 border border-[#2a2a2a] text-xs text-[#cfcfcf] hover:text-white hover:border-[#3a3a3a]">Fix genres for this page</button>
+        <span class="text-xs text-[#5a5a5a]">(backfills from MusicBrainz; never overwrites)</span>
+      </form>
+      {% endif %}
+      {% if active_section in ("missing-tracks", "covers", "genres") and folders %}
       {% for f in folders %}
         {% if active_section == "missing-tracks" %}
         <form method="post" action="/library/find-missing-tracks">
@@ -73,6 +109,7 @@
         </form>
         {% endif %}
       {% endfor %}
+      {% endif %}
     </div>
     {% endif %}
   </div>

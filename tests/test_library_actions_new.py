@@ -1,17 +1,22 @@
 """New library actions: prune, normalize filenames, validate tags, duplicates."""
+import html
+import json
+import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from dragontag.app.db import session
+from dragontag.app.identify import musicbrainz
 from dragontag.app.main import app, require_auth
+from dragontag.app.models import Job, JobStatus, LibraryFolder, Track
+from dragontag.app.tagging import partial
 from dragontag.app.library.actions import (
     find_duplicates,
     prune_library,
     validate_tags,
 )
-from dragontag.app.models import LibraryFolder, Track
 
 
 @pytest.fixture()
@@ -143,6 +148,60 @@ def test_find_duplicates_groups_by_mbid_and_tags(folder):
     assert out["files"] == 4
 
 
+def test_queued_genre_action_log_is_visible_in_activity(client, folder, monkeypatch):
+    fid, root = folder
+    _add_track(fid, root / "genre.flac", mb_track_id="recording")
+    failed_path = root / "genre-failed.flac"
+    _add_track(fid, failed_path, mb_track_id="broken-recording")
+
+    def fetch_recording(recording_id):
+        if recording_id == "broken-recording":
+            raise RuntimeError("MusicBrainz unavailable")
+        return {"tag-list": ["rock"]}
+
+    monkeypatch.setattr(musicbrainz, "fetch_recording", fetch_recording)
+    monkeypatch.setattr(musicbrainz, "derive_genres", lambda _tags: ["Rock"])
+    monkeypatch.setattr(partial, "read_genre", lambda _path: [])
+    monkeypatch.setattr(partial, "write_genre", lambda _path, _genres: None)
+
+    response = client.post(
+        "/library/actions",
+        data={"folder_id": fid, "action_keys": "fix_genres"},
+    )
+    assert response.status_code == 303
+    job_id = json.loads(response.headers["HX-Trigger"])["showToast"]["job_id"]
+
+    deadline = time.monotonic() + 5
+    status = None
+    job_log = ""
+    while time.monotonic() < deadline:
+        with session() as s:
+            job = s.get(Job, job_id)
+            if job and job.status in (JobStatus.done, JobStatus.error):
+                status, job_log = job.status, job.log
+                break
+        time.sleep(0.01)
+
+    try:
+        assert status == JobStatus.done
+        log_response = client.get(f"/jobs/{job_id}/log")
+        assert log_response.status_code == 200
+        visible_log = html.unescape(log_response.text)
+        assert "Genres filled for 1/2 track(s)" in visible_log
+        assert (
+            f"MusicBrainz recording genre lookup failed for {failed_path}: "
+            "MusicBrainz unavailable"
+        ) in visible_log
+        assert "Result: {'processed': 2, 'tagged': 1}" in visible_log
+        assert "Genres filled for 1/2 track(s)" in job_log
+    finally:
+        with session() as s:
+            job = s.get(Job, job_id)
+            if job:
+                s.delete(job)
+                s.commit()
+
+
 def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
     fid, _root = folder
 
@@ -157,6 +216,7 @@ def test_library_tools_separate_reports_cleanup_and_pruning(client, folder):
     assert 'action="/library/scan"' in response.text
     assert 'name="return_to" value="/library/tools"' in response.text
     helpers = response.text.split('aria-labelledby="helpers-heading"', 1)[1].split("</section>", 1)[0]
-    assert 'action="/library/repair-ttml"' in helpers
-    assert "Repair TTML in all libraries" in helpers
+    assert 'name="action_keys" value="repair_ttml" form="folder-tools"' in helpers
+    assert "Repair TTML timing" in helpers
+    assert 'action="/library/repair-ttml"' not in response.text
     assert "Audio is never moved or deleted." in response.text

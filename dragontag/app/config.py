@@ -350,6 +350,16 @@ class Env(BaseSettings):
     drop_path: Path = Path("/drop")
     config_path: Path = Path("/config")
 
+    # Album completion is opt-in and only usable when every integration and
+    # mount value is supplied. Downloads are mounted read-only; only staging is
+    # writable by dragontag.
+    album_completion_enabled: bool = False
+    slskd_url: str = ""
+    slskd_api_key_file: str | None = None
+    slskd_api_key: str | None = None
+    slskd_downloads_path: Path | None = None
+    staging_path: Path | None = None
+
     # Deployment-only web boundary controls. They deliberately remain outside
     # UserSettings: a browser user must not be able to weaken container policy.
     # Empty/"*" accepts the Host header supplied by ordinary Docker and
@@ -389,6 +399,9 @@ class Env(BaseSettings):
             or self.acoustid_key
             or _read_secret(str(self.config_path / "acoustid.key"))
         )
+
+    def resolve_slskd_api_key(self) -> str | None:
+        return _read_secret(self.slskd_api_key_file) or self.slskd_api_key
 
 
 class _Store:

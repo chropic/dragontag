@@ -2,10 +2,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
+from dragontag.app.db import session
 from dragontag.app.main import app, require_auth
+from dragontag.app.models import LibraryFolder
 
 
-def test_repair_ttml_requires_authentication(monkeypatch):
+def test_library_actions_requires_authentication(monkeypatch):
     from dragontag.app import main
 
     previous = app.dependency_overrides.pop(require_auth, None)
@@ -17,7 +19,10 @@ def test_repair_ttml_requires_authentication(monkeypatch):
         ),
     )
     try:
-        response = TestClient(app, follow_redirects=False).post("/library/repair-ttml")
+        response = TestClient(app, follow_redirects=False).post(
+            "/library/actions",
+            data={"folder_id": "12", "action_keys": "repair_ttml"},
+        )
         assert response.status_code == 303
         assert response.headers["location"] in {"/setup", "/login"}
     finally:
@@ -25,44 +30,52 @@ def test_repair_ttml_requires_authentication(monkeypatch):
             app.dependency_overrides[require_auth] = previous
 
 
-def test_repair_ttml_queues_one_global_job_and_redirects_to_queue(monkeypatch):
+def test_repair_ttml_queues_with_selected_folder_helpers(monkeypatch, tmp_path):
     from dragontag.app import main
+    from dragontag.app.library import actions
 
     app.dependency_overrides[require_auth] = lambda: None
+    with session() as s:
+        folder = LibraryFolder(path=str(tmp_path), label="TTML test")
+        s.add(folder)
+        s.commit()
+        s.refresh(folder)
+        folder_id = folder.id
+
     submitted = []
-    job_calls = []
-
-    def run_task(kind, name, fn):
-        submitted.append((kind, name, fn))
-        return 712
-
-    def repair_all(ctx=None):
-        job_calls.append(ctx)
-        return {"repaired_audio": 0}
-
-    monkeypatch.setattr(main.tasks, "run_task", run_task)
+    called = []
+    monkeypatch.setitem(
+        actions.LIBRARY_ACTIONS,
+        "repair_ttml",
+        ("Repair TTML timing", "", lambda fid, ctx=None: called.append((fid, ctx))),
+    )
     monkeypatch.setattr(
-        "dragontag.app.library.actions.repair_ttml_all_libraries", repair_all
+        main.tasks,
+        "run_task",
+        lambda kind, name, fn: submitted.append((kind, name, fn)) or 712,
     )
     try:
         response = TestClient(app, follow_redirects=False).post(
-            "/library/repair-ttml?folder_id=12&q=only-this-tab",
-            data={"folder_id": "12", "q": "only-this-search"},
+            "/library/actions",
+            data={"folder_id": str(folder_id), "action_keys": "repair_ttml"},
         )
         assert response.status_code == 303
         assert len(submitted) == 1
-        kind, name, fn = submitted[0]
+        kind, name, run = submitted[0]
         assert (kind, name) == (
-            "repair_ttml",
-            "Repair TTML lyrics (all libraries)",
+            "repair_ttml", f"Repair TTML timing (folder {folder_id})",
         )
-        fn("task-context")
-        assert job_calls == ["task-context"]
+        run("task-context")
+        assert called == [(folder_id, "task-context")]
 
         location = urlsplit(response.headers["location"])
-        assert location.path == "/queue"
-        query = parse_qs(location.query)
-        assert query["dt_job"] == ["712"]
-        assert "TTML repair queued for all libraries" in query["dt_toast"][0]
+        assert location.path == "/library/tools"
+        assert parse_qs(location.query)["folder_id"] == [str(folder_id)]
+        assert parse_qs(location.query)["dt_job"] == ["712"]
     finally:
         app.dependency_overrides.pop(require_auth, None)
+        with session() as s:
+            row = s.get(LibraryFolder, folder_id)
+            if row:
+                s.delete(row)
+            s.commit()

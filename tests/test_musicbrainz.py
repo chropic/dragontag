@@ -1,4 +1,6 @@
 """Unit tests for candidates_from_mbid (manual MB URL/ID matching)."""
+import pytest
+
 import dragontag.app.identify.musicbrainz as mbq
 
 _UUID = "11111111-1111-1111-1111-111111111111"
@@ -68,6 +70,63 @@ def test_junk_input_returns_empty(monkeypatch):
     _patch(monkeypatch, recording=_RECORDING)
     assert mbq.candidates_from_mbid("not an mbid") == []
     assert mbq.candidates_from_mbid("") == []
+
+
+def test_assemble_tags_can_pin_a_repeated_recording_to_one_release_track(monkeypatch):
+    release = {
+        "id": "release-id",
+        "title": "Album",
+        "medium-list": [{
+            "position": 1,
+            "track-count": 2,
+            "format": "CD",
+            "track-list": [
+                {"id": "slot-one", "position": 1, "recording": {"id": "recording-id"}},
+                {"id": "slot-two", "position": 2, "recording": {"id": "recording-id"}},
+            ],
+        }],
+    }
+    recording = {
+        "id": "recording-id",
+        "title": "Repeated",
+        "artist-credit": [{"name": "Artist", "artist": {"name": "Artist", "id": "artist-id"}}],
+    }
+    _patch(monkeypatch, recording=recording, release=release)
+
+    tags = mbq.assemble_tags(
+        release_id="release-id",
+        recording_id="recording-id",
+        release_track_id="slot-two",
+    )
+
+    assert (tags.disc, tags.track, tags.mb_releasetrack_id) == (1, 2, "slot-two")
+
+
+def test_assemble_tags_rejects_a_missing_or_mismatched_pinned_release_track(monkeypatch):
+    release = {
+        "id": "release-id",
+        "medium-list": [{
+            "position": 1,
+            "track-count": 1,
+            "track-list": [{
+                "id": "slot-one", "position": 1, "recording": {"id": "other-recording"},
+            }],
+        }],
+    }
+    _patch(monkeypatch, recording={"id": "recording-id", "title": "Song"}, release=release)
+
+    with pytest.raises(ValueError, match="different recording"):
+        mbq.assemble_tags(
+            release_id="release-id",
+            recording_id="recording-id",
+            release_track_id="slot-one",
+        )
+    with pytest.raises(ValueError, match="not present"):
+        mbq.assemble_tags(
+            release_id="release-id",
+            recording_id="recording-id",
+            release_track_id="missing-slot",
+        )
 
 
 def test_candidate_normalization_preserves_each_valid_neighbor():

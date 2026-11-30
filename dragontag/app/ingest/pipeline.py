@@ -34,6 +34,7 @@ from ..library import filelock
 from ..library.duplicates import find_duplicate_tracks
 from ..library.mover import move, move_lyric_sidecar, write_cover_jpg
 from ..library.paths import DestinationUnresolved, DestinationUnsafe, build_destination
+from ..library.filters import is_acquisition_input
 from ..models import FileChange, Job, JobStatus, ReviewReason, Track, append_job_log
 from ..tagging import snapshot
 from ..tagging.coverart import fetch_for_release, fetch_for_release_group, find_local_cover
@@ -90,6 +91,7 @@ def enqueue(
     requeue_reviews: bool = False,
     group_key: str | None = None,
     manual_selection: bool = False,
+    pinned_candidate: dict | None = None,
 ) -> Job:
     """Persist a ``Job`` and return it. Call :func:`submit` to wake the feeder.
 
@@ -117,6 +119,7 @@ def enqueue(
         job = _stage_job(
             s, path, dry_run=dry_run, requeue_reviews=requeue_reviews,
             group_key=group_key, manual_selection=manual_selection,
+            pinned_candidate=pinned_candidate,
         )
         s.commit()
         s.refresh(job)
@@ -150,6 +153,7 @@ def enqueue_directory(
 def _stage_job(
     s: Session, path: Path, *, dry_run: bool | None, requeue_reviews: bool,
     group_key: str | None, manual_selection: bool,
+    pinned_candidate: dict | None = None,
 ) -> Job:
     existing = s.exec(
         select(Job).where(
@@ -158,6 +162,8 @@ def _stage_job(
         )
     ).first()
     if existing:
+        if pinned_candidate and (existing.candidates_json or {}).get("pinned") != pinned_candidate:
+            raise ValueError("Staging path already belongs to a different ingest job")
         if requeue_reviews and existing.status == JobStatus.needs_review:
             _set(
                 existing,
@@ -181,6 +187,8 @@ def _stage_job(
         group_key=group_key,
         manual_selection=manual_selection,
     )
+    if pinned_candidate is not None:
+        job.candidates_json = {"pinned": dict(pinned_candidate)}
     s.add(job)
     return job
 
@@ -342,6 +350,13 @@ def _process_inner(s: Session, job: Job) -> None:
             s.commit()
             return
 
+    pinned = (job.candidates_json or {}).get("pinned")
+    if not pinned and is_acquisition_input(src):
+        _append_log(job, "Skipped: this path is reserved for album completion")
+        _set(job, status=JobStatus.skipped)
+        s.add(job)
+        s.commit()
+        return
     if _skip_if_protected(s, job, src):
         return
     _set(job, status=JobStatus.identifying)
@@ -365,6 +380,10 @@ def _process_inner(s: Session, job: Job) -> None:
     _append_log(job, f"Clues: {clues}")
     s.add(job)
     s.commit()
+
+    if pinned:
+        _process_pinned_candidate(s, job, src, existing, pinned)
+        return
 
     # ----- step 0: album-group election -----
     # Files enqueued together from one album folder are identified as a unit:
@@ -587,6 +606,93 @@ def _process_inner(s: Session, job: Job) -> None:
     _finalize_and_commit(s, job, src, tags, score=best_total)
 
 
+def _process_pinned_candidate(
+    s: Session, job: Job, src: Path, existing: dict, pinned: dict
+) -> None:
+    """Apply only the exact MusicBrainz release slot selected for acquisition."""
+    release_id = pinned.get("release_id")
+    recording_id = pinned.get("recording_id")
+    release_track_id = pinned.get("release_track_id")
+    if not all(isinstance(value, str) and value for value in (
+        release_id, recording_id, release_track_id
+    )):
+        raise ValueError("Pinned album candidate is missing MusicBrainz identifiers")
+
+    score = float(pinned.get("score") or 0.0)
+    candidate = {
+        "recording_id": recording_id,
+        "release_id": release_id,
+        "score": score,
+        "title": pinned.get("title"),
+        "artist": pinned.get("artist"),
+        "album": pinned.get("album"),
+    }
+    job.candidates_json = {"items": [candidate], "pinned": pinned}
+    try:
+        tags = mbq.assemble_tags(
+            release_id=release_id,
+            recording_id=recording_id,
+            release_track_id=release_track_id,
+        )
+    except Exception as exc:
+        _append_log(job, f"Pinned MusicBrainz lookup failed: {exc}")
+        _set(job, status=JobStatus.needs_review, review_reason=ReviewReason.no_match)
+        s.add(job)
+        s.commit()
+        return
+
+    if (
+        tags.mb_album_id != release_id
+        or tags.mb_track_id != recording_id
+        or tags.mb_releasetrack_id != release_track_id
+        or tags.disc != pinned.get("medium_position")
+        or tags.track != pinned.get("track_position")
+    ):
+        _append_log(job, "Pinned MusicBrainz slot no longer matches the release inventory")
+        _set(job, status=JobStatus.needs_review, review_reason=ReviewReason.album_mismatch)
+        s.add(job)
+        s.commit()
+        return
+
+    source_ids = (
+        ("mb_album_id", release_id),
+        ("mb_track_id", recording_id),
+        ("mb_release_track_id", release_track_id),
+    )
+    source_conflicts = [
+        name for name, expected in source_ids
+        if existing.get(name) and existing[name] != expected
+    ]
+    for name, expected in (("title", tags.title), ("artist", tags.artist_display), ("album", tags.album)):
+        actual = existing.get(name)
+        if actual and expected and actual.strip().casefold() != expected.strip().casefold():
+            source_conflicts.append(name)
+    if source_conflicts:
+        _append_log(
+            job,
+            "Downloaded file metadata conflicts with the pinned release "
+            f"({', '.join(source_conflicts)}); routed to Review",
+        )
+        _set(job, status=JobStatus.needs_review, review_reason=ReviewReason.album_mismatch)
+        s.add(job)
+        s.commit()
+        return
+
+    if score < settings().score_threshold:
+        _append_log(job, f"Pinned source confidence {score:.3f} is below the auto-apply threshold")
+        _set(job, status=JobStatus.needs_review, review_reason=ReviewReason.low_score, score=score)
+        s.add(job)
+        s.commit()
+        return
+
+    _append_log(
+        job,
+        f"Applying pinned release slot {pinned.get('medium_position')}-"
+        f"{pinned.get('track_position')} ({release_track_id})",
+    )
+    _finalize_and_commit(s, job, src, tags, score=score)
+
+
 def prepare_tags(job: Job | None, tags: TrackTags) -> None:
     """Apply the schema guarantees every write path must honor.
 
@@ -651,8 +757,8 @@ def _finalize_and_commit(s: Session, job: Job, src: Path, tags: TrackTags, *, sc
         job.dry_run_override if job.dry_run_override is not None else settings().dry_run
     )
     if effective_dry_run:
-        lib_root = _pick_library_folder()
         try:
+            lib_root = _job_library_root(s, job)
             dest = build_destination(tags, src.suffix, library_root=lib_root)
         except (DestinationUnresolved, DestinationUnsafe, ValueError) as e:
             _append_log(job, f"Destination unresolved (library scan failed): {e}")
@@ -782,16 +888,12 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
     pre-assembled ``tags`` object.
     """
 
-    lib_root = _pick_library_folder()
-    if job.review_reason != ReviewReason.duplicate_detected:
-        duplicate_paths = find_library_duplicate_paths(src, tags, library_root=lib_root)
-        if duplicate_paths:
-            route_duplicate_to_review(s, job, tags, duplicate_paths, score=score)
-            return
-
     # Fail before fetching/writing anything if templates cannot produce a
     # portable destination. The review record keeps only a bounded diagnostic.
     try:
+        if not (job.candidates_json or {}).get("pinned") and is_acquisition_input(src):
+            raise DestinationUnsafe("Source is reserved for album completion")
+        lib_root = _job_library_root(s, job)
         build_destination(tags, src.suffix, library_root=lib_root)
     except (DestinationUnresolved, DestinationUnsafe, ValueError) as e:
         _append_log(job, f"Unsafe destination: {e}")
@@ -807,6 +909,11 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
         s.add(job)
         s.commit()
         return
+    if job.review_reason != ReviewReason.duplicate_detected:
+        duplicate_paths = find_library_duplicate_paths(src, tags, library_root=lib_root)
+        if duplicate_paths:
+            route_duplicate_to_review(s, job, tags, duplicate_paths, score=score)
+            return
 
     # ----- cover art (best resolution available) -----
     # Skip the CAA fetch when the caller already supplied cover bytes
@@ -1113,6 +1220,18 @@ def _record_change(
     # explicit future product feature, never an implicit ingest side effect.
 
 
+def _job_library_root(s: Session, job: Job) -> Path:
+    from ..models import LibraryFolder
+
+    folder_id = ((job.candidates_json or {}).get("pinned") or {}).get("library_folder_id")
+    if folder_id is None:
+        return _pick_library_folder()
+    folder = s.get(LibraryFolder, folder_id)
+    if not folder or not folder.enabled or not Path(folder.path).is_dir():
+        raise DestinationUnresolved("The selected album library is unavailable or disabled")
+    return Path(folder.path)
+
+
 def _pick_library_folder() -> Path:
     """Return the path of the first enabled LibraryFolder (by priority, then id).
 
@@ -1166,6 +1285,7 @@ def _upsert_track(
         existing.disc_total = tags.disc_total
         existing.mb_track_id = tags.mb_track_id
         existing.mb_album_id = tags.mb_album_id
+        existing.mb_release_track_id = tags.mb_releasetrack_id
         existing.mb_release_group_id = tags.mb_release_group_id
         existing.mb_album_artist_id = (
             tags.mb_album_artist_ids[0] if tags.mb_album_artist_ids else None
@@ -1192,6 +1312,7 @@ def _upsert_track(
         disc_total=tags.disc_total,
         mb_track_id=tags.mb_track_id,
         mb_album_id=tags.mb_album_id,
+        mb_release_track_id=tags.mb_releasetrack_id,
         mb_release_group_id=tags.mb_release_group_id,
         mb_album_artist_id=(
             tags.mb_album_artist_ids[0] if tags.mb_album_artist_ids else None

@@ -46,17 +46,24 @@ def test_overview_uses_library_search_and_required_content_order(client):
     assert "Searches the default library folder" in page
     positions = [
         page.index('id="find-track-heading"'),
-        page.index('id="library-tools-heading"'),
         page.index('id="attention-heading"'),
         page.index('id="recent-jobs-heading"'),
         page.index('id="library-stats-heading"'),
     ]
     assert positions == sorted(positions)
+    assert "[ import music ]" not in page
+    assert "library-tools-heading" not in page
+    assert "library health &amp; tools" not in page
     assert 'href="/queue?view=review"' in page
     assert 'href="/queue?filter=failed"' in page
     assert '<title>Overview · dragontag</title>' in page
     assert 'action="/upload" enctype="multipart/form-data"' in page
     assert 'name="return_to" value="/"' in page
+    upload_form = page.split('id="overview-upload"', 1)[1].split("</form>", 1)[0]
+    assert 'id="overview-files"' in upload_form and 'type="file"' in upload_form
+    assert "Upload and tag" not in page
+    assert "uploadFiles.addEventListener('change'" in page
+    assert "document.addEventListener('drop'" in page
     assert 'href="#main-content"' in page
     assert "Skip to main content" in page
 

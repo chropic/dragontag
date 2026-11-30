@@ -103,6 +103,12 @@ def read(path: Path) -> dict[str, Any]:
         "----:com.apple.iTunes:MUSICBRAINZ_ALBUMID",
         "----:com.apple.iTunes:MusicBrainz Album Id",
     )
+    out["mb_release_track_id"] = first(
+        "MUSICBRAINZ_RELEASETRACKID", "musicbrainz_releasetrackid",
+        "TXXX:MUSICBRAINZ_RELEASETRACKID", "TXXX:MusicBrainz Release Track Id",
+        "----:com.apple.iTunes:MUSICBRAINZ_RELEASETRACKID",
+        "----:com.apple.iTunes:MusicBrainz Release Track Id",
+    )
     out["mb_release_group_id"] = first(
         "MUSICBRAINZ_RELEASEGROUPID", "musicbrainz_releasegroupid",
         "TXXX:MUSICBRAINZ_RELEASEGROUPID", "TXXX:MusicBrainz Release Group Id",

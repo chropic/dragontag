@@ -63,6 +63,9 @@ def test_schedule_page_uses_current_context_and_keeps_retired_rows_safe(client, 
         assert re.search(r"Library:\s*Test library", html)
         assert "Apply cleanup (merge and quarantine)" in html
         assert "Mode: apply merge + quarantine" in html
+        assert "TTML repair checks all configured libraries" in html
+        assert 'name="source_path"' not in html
+        assert 'name="dry_run"' not in html
         assert "Skipped:" in html
         assert "Retired task type" in html
         assert "/old/library" in html
@@ -114,9 +117,10 @@ def test_login_is_generic_and_does_not_echo_submitted_credentials(client, monkey
     assert "submitted-user" not in response.text
     assert "submitted-password" not in response.text
     assert 'for="username"' in response.text
-    assert 'autocomplete="username"' in response.text
+    assert '<form id="login-form" name="login" method="post" action="/login" autocomplete="on"' in response.text
+    assert 'id="username" name="username" type="text" autocomplete="username"' in response.text
     assert 'for="password"' in response.text
-    assert 'autocomplete="current-password"' in response.text
+    assert 'id="password" name="password" type="password" autocomplete="current-password"' in response.text
 
 
 def test_setup_confirms_password_without_echoing_secrets(client, monkeypatch, tmp_path):

@@ -77,15 +77,74 @@ def test_cleanup_dispatch_runs_chain_with_apply(monkeypatch, tmp_path):
         s.delete(s.get(LibraryFolder, fid)); s.commit()
 
 
+def test_repair_ttml_dispatch_uses_the_library_action_job_kind(monkeypatch):
+    from dragontag.app.library import actions
+
+    captured = {}
+    monkeypatch.setattr(
+        actions, "repair_ttml_all_libraries",
+        lambda ctx=None: captured.update(ctx=ctx),
+    )
+
+    def fake_run_task(kind, name, fn):
+        captured.update(kind=kind, name=name)
+        fn(_Ctx())
+        return 1
+
+    monkeypatch.setattr(scheduler.tasks, "run_task", fake_run_task)
+    task = ScheduledTask(name="", cron="0 0 * * *", task_type="repair_ttml")
+
+    scheduler.run_task_by_type(task)
+
+    assert captured["kind"] == "repair_ttml"
+    assert captured["name"] == scheduler.TASK_TYPES["repair_ttml"]
+    assert isinstance(captured["ctx"], _Ctx)
+
+
+def test_unsupported_enabled_schedules_are_disabled_not_deleted():
+    from datetime import datetime
+
+    from dragontag.app.db import session
+
+    retired_types = ("batch_organize", "batch_retag", "bulk_retag", "retag", "unknown")
+    with session() as s:
+        rows = [
+            ScheduledTask(
+                name=f"retired-{kind}", cron="0 0 * * *", task_type=kind,
+                enabled=True, next_run_at=datetime(2030, 1, 1),
+            )
+            for kind in retired_types
+        ]
+        s.add_all(rows)
+        s.commit()
+        for row in rows:
+            s.refresh(row)
+        ids = [row.id for row in rows]
+
+    scheduler._disable_retired_tasks()
+
+    with session() as s:
+        rows = [s.get(ScheduledTask, row_id) for row_id in ids]
+        assert all(row is not None for row in rows)
+        assert all(not row.enabled for row in rows)
+        assert all(row.next_run_at is None for row in rows)
+        assert all("removed" in row.last_status for row in rows)
+        for row in rows:
+            s.delete(row)
+        s.commit()
+
+
 def test_registry_sanity():
-    """The registry stays small on purpose: helpers, reports, prune, cleanup.
-    The batch compositions and structural repair actions were removed — the
-    single retag pass through the pipeline replaced them."""
+    """Only tasks with an unattended-safe scheduler dispatcher are registered."""
     from dragontag.app.library.actions import LIBRARY_ACTIONS
+
     assert "cleanup" in LIBRARY_ACTIONS
     for gone in ("reidentify", "fix_album_splits", "unify_artist_folders",
                  "check_album_consistency", "fix_disc_folders", "normalize_filenames"):
         assert gone not in LIBRARY_ACTIONS
-    assert "cleanup" in scheduler.TASK_TYPES
+    assert set(scheduler.TASK_TYPES) == {
+        "scan", "organize", "fetch_lyrics", "fetch_covers", "cleanup",
+        "repair_ttml", "backup",
+    }
     for gone in ("batch_organize", "batch_retag", "bulk_retag", "retag"):
         assert gone not in scheduler.TASK_TYPES

@@ -1,7 +1,6 @@
-"""The scope cut: batch compositions, nuclear mode and the structural repair
+"""The scope cut: batch compositions, nuclear mode and structural repair
 actions are gone. Their routes must 404/405, retired schedule rows must be
-disabled (not deleted) at boot, and the legacy ``bulk_retag`` schedule kind
-must still dispatch as the new ``retag``."""
+disabled (not deleted) at boot, and legacy bulk-retag kinds stay manual-only."""
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -41,7 +40,7 @@ def test_removed_routes_are_gone(client):
 
 
 def test_schedule_create_rejects_retired_kinds(client):
-    for kind in ("batch_organize", "batch_retag", "bulk_retag"):
+    for kind in ("batch_organize", "batch_retag", "bulk_retag", "retag"):
         resp = client.post("/schedule", data={
             "name": "x", "cron": "0 6 * * *", "task_type": kind, "folder_id": "1",
         })
@@ -50,7 +49,7 @@ def test_schedule_create_rejects_retired_kinds(client):
     with session() as s:
         assert not s.exec(
             select(ScheduledTask).where(ScheduledTask.task_type.in_(
-                ["batch_organize", "batch_retag", "bulk_retag"]
+                ["batch_organize", "batch_retag", "bulk_retag", "retag"]
             ))
         ).all()
 

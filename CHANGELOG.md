@@ -4,6 +4,9 @@
 
 ## WIP - release readiness (2026-08-09)
 
+- Incomplete-album health now compares exact MusicBrainz release slots with indexed disc/track positions, retains release-track IDs and full slot evidence, and preserves stale snapshots when a mount or lookup is unavailable. Legacy snapshots remain display-only until refreshed.
+- Added disabled-by-default album completion through the pinned slskd 0.26.2 API. Only unique title/artist/album/duration/quality-qualified files are copied from the read-only downloads mount into staging and sent through exact-slot ingest and Review gates.
+- Album completion targets the selected library folder and excludes the acquisition directories from the drop watcher and library scanner, including through overlapping bind mounts. Library Health pagination updates the report header and its page-scoped actions together.
 - Paginated lists offer 10, 25, 50, 100, or 250 items per page. Restored the keyboard skip link, fixed individual Health actions on pages with unlinked findings, and tightened duplicate confirmation and orphan-disc protection.
 - Drop audio directly onto Overview to queue tagging. The web UI now has an OLED-black canvas, a new favicon, clearer tab titles, sticky desktop navigation and task progress, ten-second queue/completion popups, and footer links back to the top. Removed custom keyboard shortcuts and moved global TTML repair into Tag and artwork helpers.
 

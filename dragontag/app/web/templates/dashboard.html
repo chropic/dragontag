@@ -7,7 +7,6 @@
       <p class="dt-label">overview</p>
       <h1 class="text-lg font-bold">Your music library</h1>
     </div>
-    <a href="/import" class="text-sm text-[#c7f0c7] hover:underline">[ import music ]</a>
   </header>
 
   <section class="dt-panel dt-panel-focus px-4 py-4" aria-labelledby="find-track-heading">
@@ -28,43 +27,35 @@
       <input type="hidden" name="return_to" value="/">
       <label class="sr-only" for="overview-files">Audio files</label>
       <input id="overview-files" class="min-w-0 max-w-full" type="file" name="files" accept=".flac,.mp3,.wav,.m4a,.mp4" multiple required>
-      <button class="min-h-11 border border-[#707070] px-3">Upload and tag</button>
     </form>
     <script>
       const uploadForm = document.getElementById('overview-upload');
       const uploadFiles = document.getElementById('overview-files');
-      const uploadButton = uploadForm.querySelector('button');
+      let uploadSubmitted = false;
       uploadForm.addEventListener('submit', event => {
-        if (uploadButton.disabled) event.preventDefault();
-        uploadButton.disabled = true;
-        uploadButton.textContent = 'Uploading…';
+        if (uploadSubmitted) {
+          event.preventDefault();
+          return;
+        }
+        uploadSubmitted = true;
       });
-      window.addEventListener('pageshow', () => {
-        uploadButton.disabled = false;
-        uploadButton.textContent = 'Upload and tag';
+      uploadFiles.addEventListener('change', () => {
+        if (uploadFiles.files.length) uploadForm.requestSubmit();
       });
+      window.addEventListener('pageshow', () => { uploadSubmitted = false; });
       document.addEventListener('dragover', event => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect = uploadButton.disabled ? 'none' : 'copy';
+        event.dataTransfer.dropEffect = uploadSubmitted ? 'none' : 'copy';
       });
       document.addEventListener('drop', event => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
-        if (uploadButton.disabled || !event.dataTransfer.files.length) return;
+        if (uploadSubmitted || !event.dataTransfer.files.length) return;
         uploadFiles.files = event.dataTransfer.files;
         uploadForm.requestSubmit();
       });
     </script>
-  </section>
-
-  <section class="dt-panel px-4 py-4" aria-labelledby="library-tools-heading">
-    <h2 id="library-tools-heading" class="dt-label">library health &amp; tools</h2>
-    <div class="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
-      <a href="/completions" class="text-[#cfcfcf] hover:text-white hover:underline">Library Health</a>
-      <a href="/library/tools" class="text-[#cfcfcf] hover:text-white hover:underline">Library Tools</a>
-      <a href="/library/folders" class="text-[#cfcfcf] hover:text-white hover:underline">Manage library folders</a>
-    </div>
   </section>
 
   <section class="dt-panel px-4 py-4" aria-labelledby="attention-heading">

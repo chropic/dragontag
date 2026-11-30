@@ -185,6 +185,57 @@ def test_single_apply_htmx_removes_card_and_backgrounds(client, stub_commit, mon
     assert stub_commit["tags"].title == "T"
 
 
+def test_pinned_album_review_apply_keeps_the_exact_release_track_id(
+    client, stub_commit, monkeypatch
+):
+    from dragontag.app.tagging.schema import TrackTags
+
+    calls = []
+    monkeypatch.setattr(
+        mbq,
+        "assemble_tags",
+        lambda **kwargs: calls.append(kwargs) or TrackTags(title="T", track_total=1),
+    )
+    pinned = {
+        "release_id": "rel-id",
+        "recording_id": "rec-id",
+        "release_track_id": "release-track-id",
+    }
+    with session() as s:
+        job = Job(
+            source_path="/tmp/song.flac",
+            original_name="song.flac",
+            status=JobStatus.needs_review,
+            candidates_json={
+                "pinned": pinned,
+                "items": [{
+                    "release_id": "rel-id",
+                    "recording_id": "rec-id",
+                    "title": "T",
+                    "score": 0.9,
+                }],
+            },
+        )
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        jid = job.id
+
+    response = client.post(
+        f"/review/{jid}/apply",
+        data={"pick": "rec-id|rel-id"},
+        headers={"HX-Request": "true"},
+    )
+
+    assert response.status_code == 200
+    _wait(stub_commit)
+    assert calls == [{
+        "release_id": "rel-id",
+        "recording_id": "rec-id",
+        "release_track_id": "release-track-id",
+    }]
+
+
 def test_manual_apply_requires_title_and_artist(client, stub_commit):
     jid = _review_job()
     r = client.post(

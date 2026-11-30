@@ -34,21 +34,12 @@ _POLL_SECONDS = 30.0
 TASK_TYPES = {
     "scan": "Scan library folder",
     "organize": "Organize library folder",
-    "retag": "Re-tag a folder (full identify → tag → move pass)",
     "fetch_lyrics": "Fetch lyrics for folder",
     "fetch_covers": "Fetch cover art for folder",
     "cleanup": "Library cleanup (report or quarantine)",
+    "repair_ttml": "Repair TTML timing (all libraries)",
     "backup": "Create config backup",
 }
-# Re-tagging a selected source is intentionally manual-only. Keep old rows in
-# history via _RETIRED_TASK_TYPES below, but do not expose it in new schedules.
-TASK_TYPES.pop("retag", None)
-
-# Removed task kinds (the old batch compositions). Rows with these types are
-# disabled at boot instead of deleted, so the user's schedule history survives
-# and nothing compound ever runs unattended again. "bulk_retag" is accepted as
-# a legacy alias for "retag" at dispatch time.
-_RETIRED_TASK_TYPES = {"batch_organize", "batch_retag", "bulk_retag", "retag"}
 
 
 def is_valid_cron(expr: str) -> bool:
@@ -113,6 +104,8 @@ def run_task_by_type(task: ScheduledTask) -> int | None:
     """Dispatch one scheduled task as a tracked Job. Returns the job id."""
     params = task.params_json or {}
     kind = task.task_type
+    if kind not in TASK_TYPES:
+        raise ValueError(f"unknown task type: {kind}")
     name = task.name or TASK_TYPES.get(kind, kind)
 
     if kind == "scan":
@@ -155,11 +148,18 @@ def run_task_by_type(task: ScheduledTask) -> int | None:
         from .library.actions import fetch_covers_for_folder
         return tasks.run_task("fetch_covers", name, lambda ctx: fetch_covers_for_folder(fid, ctx=ctx))
 
+    if kind == "repair_ttml":
+        from .library.actions import repair_ttml_all_libraries
+        return tasks.run_task(
+            "repair_ttml", name,
+            lambda ctx: repair_ttml_all_libraries(ctx=ctx),
+        )
+
     if kind == "backup":
         from .backup import create_backup
         return tasks.run_task("backup", name, lambda ctx: str(create_backup()))
 
-    raise ValueError(f"unknown task type: {kind}")
+    raise AssertionError(f"registered task type has no dispatcher: {kind}")
 
 
 def _tick() -> None:
@@ -253,25 +253,26 @@ _started = False
 
 
 def _disable_retired_tasks() -> None:
-    """Disable (never delete) schedule rows whose task type no longer exists.
+    """Disable (never delete) schedule rows whose task type is unsupported.
 
-    The batch compositions were removed on purpose — a cron row must not keep
-    firing them. Rows survive so the user can see what was disabled and why.
+    Removed task types stay in history, but a cron row must not keep firing an
+    unavailable task.
     """
     with session() as s:
         rows = s.exec(
-            select(ScheduledTask).where(ScheduledTask.task_type.in_(_RETIRED_TASK_TYPES))
+            select(ScheduledTask).where(ScheduledTask.enabled == True)  # noqa: E712
         ).all()
         for row in rows:
-            if row.enabled:
-                row.enabled = False
-                row.next_run_at = None
-                row.last_status = "disabled: task type removed (batches retired)"
-                s.add(row)
-                log.warning(
-                    "schedule '%s' disabled: task type %r was removed",
-                    row.name, row.task_type,
-                )
+            if row.task_type in TASK_TYPES:
+                continue
+            row.enabled = False
+            row.next_run_at = None
+            row.last_status = "disabled: task type removed"
+            s.add(row)
+            log.warning(
+                "schedule '%s' disabled: task type %r is unsupported",
+                row.name, row.task_type,
+            )
         s.commit()
 
 

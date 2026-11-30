@@ -168,10 +168,34 @@ class TaskCtx:
             s.commit()
 
 
-def run_task(kind: str, name: str, fn: Callable[[TaskCtx], Any]) -> int:
+def run_task(
+    kind: str,
+    name: str,
+    fn: Callable[[TaskCtx], Any],
+    *,
+    source_path: str = "",
+    candidates_json: dict | None = None,
+    deduplicate: bool = False,
+) -> int:
     """Run ``fn`` in a daemon thread, tracked by a Job row. Returns the job id."""
     with operation_lock(), session() as s:
-        job = Job(source_path="", original_name=name, kind=kind, status=JobStatus.running)
+        if deduplicate and source_path:
+            active = s.exec(
+                select(Job).where(
+                    Job.kind == kind,
+                    Job.source_path == source_path,
+                    Job.status == JobStatus.running,
+                )
+            ).first()
+            if active:
+                return active.id
+        job = Job(
+            source_path=source_path,
+            original_name=name,
+            kind=kind,
+            status=JobStatus.running,
+            candidates_json=candidates_json or {},
+        )
         s.add(job)
         s.commit()
         s.refresh(job)

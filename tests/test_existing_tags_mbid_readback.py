@@ -30,6 +30,7 @@ def test_id3_mb_ids_round_trip_through_own_writer(tmp_path):
             title="T",
             mb_track_id="rec-mbid",
             mb_album_id="rel-mbid",
+            mb_releasetrack_id="rt-mbid",
             mb_release_group_id="rg-mbid",
             mb_album_artist_ids=["aa-mbid"],
         ),
@@ -39,6 +40,7 @@ def test_id3_mb_ids_round_trip_through_own_writer(tmp_path):
     got = read(p)
     assert got["mb_track_id"] == "rec-mbid"
     assert got["mb_album_id"] == "rel-mbid"
+    assert got["mb_release_track_id"] == "rt-mbid"
     assert got["mb_release_group_id"] == "rg-mbid"
     assert got["mb_album_artist_id"] == "aa-mbid"
 

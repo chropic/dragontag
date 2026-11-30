@@ -69,6 +69,7 @@ class Track(SQLModel, table=True):
     duration: float | None = None
     mb_track_id: str | None = None
     mb_album_id: str | None = None
+    mb_release_track_id: str | None = None
     mb_release_group_id: str | None = None
     # First MusicBrainz album-artist id. Keys artist-folder unification across
     # alias/credit variants (FERG/A$AP Ferg) that fold to different strings.
@@ -244,11 +245,12 @@ class MusicBrainzContribution(SQLModel, table=True):
 
 
 class IncompleteAlbum(SQLModel, table=True):
-    """An album whose local track count is below the MusicBrainz track count.
+    """A MusicBrainz release inventory compared with one library folder.
 
-    Written (delete-then-insert per folder) by ``library.actions
-    .find_missing_tracks`` and rendered on the Library page's "Incomplete" tab.
-    Rows are advisory only — dismissing one never touches files.
+    Upserted per folder by ``library.actions.find_missing_tracks`` and rendered
+    on the Library page's "Incomplete" tab.
+    ``release_tracks_json`` is the structured release-slot snapshot. Empty
+    snapshots are legacy display-only rows; stale snapshots are not actionable.
     """
 
     id: int | None = Field(default=None, primary_key=True)
@@ -259,6 +261,9 @@ class IncompleteAlbum(SQLModel, table=True):
     local_count: int = 0
     expected_count: int = 0
     missing_titles_json: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    release_tracks_json: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
+    inventory_complete: bool = False
+    stale: bool = True
     checked_at: NaiveDatetime = Field(default_factory=now_utc)
 
 

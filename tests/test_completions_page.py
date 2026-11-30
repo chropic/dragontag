@@ -104,6 +104,53 @@ def test_page_loads_only_the_selected_health_report(client):
         assert f'id="sec-{name}"' not in resp.text
 
 
+def test_album_completion_button_and_post_are_gated_by_opt_in(
+    client, folder, monkeypatch
+):
+    fid, _root = folder
+    with session() as s:
+        album = IncompleteAlbum(
+            library_folder_id=fid,
+            mb_album_id="release-id",
+            album="Album",
+            stale=False,
+            inventory_complete=True,
+            release_tracks_json=[{"status": "missing"}],
+        )
+        s.add(album)
+        s.commit()
+        s.refresh(album)
+        album_id = album.id
+
+    monkeypatch.setattr(main_mod.album_completion, "configured", lambda: False)
+    disabled_page = client.get("/completions?section=missing-tracks")
+    assert "Queue completion" not in disabled_page.text
+    disabled_post = client.post(
+        f"/library/incomplete/{album_id}/complete",
+        headers={"HX-Request": "true"},
+    )
+    assert disabled_post.status_code == 204
+    assert "disabled or not configured" in disabled_post.headers["HX-Trigger"]
+
+    queued = []
+    monkeypatch.setattr(main_mod.album_completion, "configured", lambda: True)
+    monkeypatch.setattr(
+        main_mod.album_completion,
+        "queue",
+        lambda folder_id, release_id, album: queued.append(
+            (folder_id, release_id, album)
+        ) or 987,
+    )
+    enabled_page = client.get("/completions?section=missing-tracks")
+    assert "Queue completion" in enabled_page.text
+    enabled_post = client.post(
+        f"/library/incomplete/{album_id}/complete",
+        headers={"HX-Request": "true"},
+    )
+    assert enabled_post.status_code == 204
+    assert queued == [(fid, "release-id", "Album")]
+
+
 def test_health_pagination_keeps_report_in_plain_and_htmx_links(client, folder):
     fid, root = folder
     for i in range(11):
@@ -116,7 +163,8 @@ def test_health_pagination_keeps_report_in_plain_and_htmx_links(client, folder):
 
     assert resp.status_code == 200
     assert 'href="/completions?section=no-lyrics&amp;page=2&amp;page_size=10"' in resp.text
-    assert 'hx-get="/completions/section/no-lyrics?page=2&amp;page_size=10"' in resp.text
+    assert 'hx-get="/completions?section=no-lyrics&amp;page=2&amp;page_size=10"' in resp.text
+    assert 'hx-select="#health-report" hx-target="#health-report"' in resp.text
 
 
 def test_no_lyrics_and_untagged_sections(client, folder):
@@ -136,16 +184,32 @@ def test_no_lyrics_and_untagged_sections(client, folder):
     assert "NoLyricsSong" in no_lyrics
     assert "HasLyrics" not in no_lyrics
     assert "Fetch lyrics" in no_lyrics
+    no_lyrics_page = client.get("/completions?section=no-lyrics").text
 
     untagged = client.get("/completions/section/untagged").text
     assert "UntaggedSong" in untagged
     assert "NoLyricsSong" not in untagged
+    untagged_page = client.get("/completions?section=untagged").text
     assert "/completions/fix/no-lyrics" in no_lyrics
-    assert "Fetch lyrics for this page" in no_lyrics
-    assert f'name="track_ids" value="{without_lyrics}"' in no_lyrics
+    assert "Fetch lyrics for this page" not in no_lyrics
+    assert "Fetch lyrics for this page" in no_lyrics_page
+    assert no_lyrics_page.index('id="page-action-no-lyrics"') < no_lyrics_page.index(
+        'id="sec-no-lyrics"'
+    )
+    assert (
+        f'name="track_ids" value="{without_lyrics}" form="page-action-no-lyrics"'
+        in no_lyrics_page
+    )
     assert "/completions/fix/untagged" in untagged
-    assert "Re-tag untagged files on this page" in untagged
-    assert f'name="track_ids" value="{untagged_id}"' in untagged
+    assert "Re-tag untagged files on this page" not in untagged
+    assert "Re-tag untagged files on this page" in untagged_page
+    assert untagged_page.index('id="page-action-untagged"') < untagged_page.index(
+        'id="sec-untagged"'
+    )
+    assert (
+        f'name="track_ids" value="{untagged_id}" form="page-action-untagged"'
+        in untagged_page
+    )
 
 
 def test_duplicates_section_groups_and_duration_gate(client, folder):
@@ -195,13 +259,31 @@ def test_scan_health_snapshot_and_dismiss(client, folder):
     covers = client.get("/completions/section/covers").text
     assert "01.wav" in covers and "Covered" not in covers
     assert "/completions/fix/covers" in covers
-    assert "Fetch covers for this page" in covers
+    assert "Fetch covers for this page" not in covers
+    covers_page = client.get("/completions?section=covers").text
+    assert "Fetch covers for this page" in covers_page
+    assert covers_page.index('id="page-action-covers"') < covers_page.index(
+        'id="sec-covers"'
+    )
     assert f'name="track_ids" value="{missing_cover}"' in covers
+    assert (
+        f'name="track_ids" value="{missing_cover}" form="page-action-covers"'
+        in covers_page
+    )
     genres = client.get("/completions/section/genres").text
     assert "Covered" in genres
     assert "/completions/fix/genres" in genres
-    assert "Fix genres for this page" in genres
+    assert "Fix genres for this page" not in genres
+    genres_page = client.get("/completions?section=genres").text
+    assert "Fix genres for this page" in genres_page
+    assert genres_page.index('id="page-action-genres"') < genres_page.index(
+        'id="sec-genres"'
+    )
     assert f'name="track_ids" value="{missing_genre}"' in genres
+    assert (
+        f'name="track_ids" value="{missing_genre}" form="page-action-genres"'
+        in genres_page
+    )
 
     # Delete-then-insert: fixing the cover and rescanning drops the stale row.
     (p1.parent / "cover.jpg").write_bytes(b"img")
@@ -238,6 +320,7 @@ def test_missing_tracks_section_uses_incomplete_albums(client, folder):
     assert "Halfbum" in body
     assert "1-04. Ghost" in body
     assert "musicbrainz.org/release/mb-1" in body
+    assert "Refresh to enable completion" in body
 
 
 def test_unknown_section_is_404(client):
@@ -603,6 +686,40 @@ def test_genre_fix_only_writes_genre_for_selected_tracks(folder, monkeypatch):
 
     assert result == {"processed": 1, "tagged": 1}
     assert written == [(selected_path, ["Rock"])]
+
+
+def test_completions_genre_fix_logs_lookup_failures(folder, monkeypatch):
+    fid, root = folder
+    path = root / "lookup-fails.wav"
+    path.write_bytes(b"audio")
+    selected = _track(
+        fid, path, title="Selected", artist="A", mb_track_id="recording-1",
+        mb_release_group_id="release-group-1",
+    )
+    monkeypatch.setattr(
+        "dragontag.app.identify.musicbrainz.fetch_recording",
+        lambda _mbid: (_ for _ in ()).throw(RuntimeError("recording lookup failed")),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.identify.musicbrainz.fetch_release_group",
+        lambda _mbid: (_ for _ in ()).throw(RuntimeError("release-group lookup failed")),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_genre", lambda _path: None,
+    )
+    logs = []
+    ctx = SimpleNamespace(
+        check_cancelled=lambda: None,
+        progress=lambda *_args, **_kwargs: None,
+        log=logs.append,
+    )
+
+    result = main_mod._run_completions_fix("genres", (selected,), ctx)
+
+    assert result == {"processed": 1, "tagged": 0}
+    assert any("Recording genre lookup failed" in line for line in logs)
+    assert any("Release-group genre lookup failed" in line for line in logs)
+    assert logs[-1] == "Genres filled for 0/1 track(s)"
 
 
 def test_health_lyrics_fix_does_not_swallow_task_cancellation(monkeypatch):

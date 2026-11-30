@@ -609,7 +609,11 @@ def _release_media(rel: dict[str, Any]) -> str | None:
 
 
 def assemble_tags(
-    *, release_id: str, recording_id: str, rel: dict[str, Any] | None = None
+    *,
+    release_id: str,
+    recording_id: str,
+    release_track_id: str | None = None,
+    rel: dict[str, Any] | None = None,
 ) -> TrackTags:
     """Build a ``TrackTags`` from an MB release + recording.
 
@@ -660,7 +664,15 @@ def assemble_tags(
     mb_releasetrack_id = None
     for medium in rel.get("medium-list") or []:
         for trk in medium.get("track-list") or []:
-            if trk.get("recording", {}).get("id") == recording_id:
+            if (
+                trk.get("id") == release_track_id
+                if release_track_id
+                else (trk.get("recording") or {}).get("id") == recording_id
+            ):
+                if (trk.get("recording") or {}).get("id") != recording_id:
+                    raise ValueError(
+                        "MusicBrainz release-track ID belongs to a different recording"
+                    )
                 track_position = int(trk["position"])
                 disc_position = int(medium.get("position", 1))
                 track_total = int(
@@ -671,6 +683,9 @@ def assemble_tags(
                 break
         if track_position is not None:
             break
+
+    if track_position is None and release_track_id:
+        raise ValueError("MusicBrainz release-track ID is not present in the release")
 
     # Secondary fallback: match by recording title when the recording UUID
     # isn't in the track-list (rare MB data inconsistency).

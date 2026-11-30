@@ -42,7 +42,7 @@ from sqlmodel import select
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import auth, logsetup, scheduler, tasks
+from . import album_completion, auth, logsetup, scheduler, tasks
 from . import __version__
 from .config import LYRICS_FALLBACK_OPTIONS, env, settings, store
 from .db import dashboard_stats, session
@@ -54,6 +54,7 @@ from .timeutil import now_utc
 from .models import (
     ACTIVE_JOB_STATUSES as _ACTIVE_JOB_STATUSES,
     FileChange,
+    IncompleteAlbum,
     Job,
     JobStatus,
     LibraryFolder,
@@ -1044,7 +1045,19 @@ def _apply_review_match(
             job = s.get(Job, job_id)
             if not job or job.status != JobStatus.needs_review:
                 return
-            tags = mbq.assemble_tags(release_id=rel, recording_id=rec)
+            pinned = (job.candidates_json or {}).get("pinned") or {}
+            if (
+                pinned.get("release_id") == rel
+                and pinned.get("recording_id") == rec
+                and pinned.get("release_track_id")
+            ):
+                tags = mbq.assemble_tags(
+                    release_id=rel,
+                    recording_id=rec,
+                    release_track_id=pinned["release_track_id"],
+                )
+            else:
+                tags = mbq.assemble_tags(release_id=rel, recording_id=rec)
             if release_type_override:
                 tags.release_type = release_type_override
             # Same schema guarantees as the auto-apply path (formatting,
@@ -1126,7 +1139,15 @@ def _preflight_duplicate(s, job: Job, tags) -> list[str]:
     """Route a first duplicate attempt to review; a second is the override."""
     if job.review_reason == ReviewReason.duplicate_detected:
         return []
-    paths = pipeline.find_library_duplicate_paths(Path(job.source_path), tags)
+    from .library.paths import DestinationUnresolved
+
+    try:
+        library_root = pipeline._job_library_root(s, job)
+    except DestinationUnresolved:
+        return []  # Shared apply records the unavailable destination in Review.
+    paths = pipeline.find_library_duplicate_paths(
+        Path(job.source_path), tags, library_root=library_root,
+    )
     if paths:
         pipeline.route_duplicate_to_review(s, job, tags, paths, score=job.score or 1.0)
     return paths
@@ -2365,27 +2386,33 @@ def resolve_conflict(
                 "error",
             )
 
-        from .ingest.pipeline import _pick_library_folder
         from .library.scanner import _upsert_from_disk
 
-        job.status = JobStatus.done
-        from .review_state import cleanup_review_state
-        cleanup_review_state(s, job_id)
-        job.destination_path = str(dest)
         # The tags were already written before the conflict was detected —
         # index the moved file now so it shows up in the library without a
         # manual rescan. For "replace" this also refreshes the row that
         # still described the overwritten file's old metadata.
-        lib_root = _pick_library_folder()
-        folder_row = s.exec(
-            select(LibraryFolder).where(LibraryFolder.path == str(lib_root))
-        ).first()
+        folders = s.exec(select(LibraryFolder)).all()
+        folder_row = max(
+            (folder for folder in folders if dest.is_relative_to(Path(folder.path))),
+            key=lambda folder: len(Path(folder.path).parts), default=None,
+        )
         try:
-            track = _upsert_from_disk(s, dest, folder_row.id if folder_row else None)
-            s.flush()
-            job.track_id = track.id
-        except Exception:
+            with s.begin_nested():
+                track = _upsert_from_disk(s, dest, folder_row.id if folder_row else None)
+                s.flush()
+                job.track_id = track.id
+        except Exception as exc:
             log.exception("resolve_conflict: failed to index %s", dest)
+            job.log = append_job_log(
+                job.log,
+                f"Warning: conflict-moved file could not be indexed at {dest}: "
+                f"{type(exc).__name__}: {exc}\n",
+            )
+        job.status = JobStatus.done
+        from .review_state import cleanup_review_state
+        cleanup_review_state(s, job_id)
+        job.destination_path = str(dest)
         # Re-point this job's conflict-time FileChange audit row (recorded by
         # the pipeline with file_path = the blocked source) at the file's
         # final location so revert / move-back keep working after the move.
@@ -3651,23 +3678,6 @@ def library_fetch_lyrics(
     return _action_response(request, _library_tools_url(folder_id), "Lyrics fetch queued.", job_id=job_id)
 
 
-@app.post("/library/repair-ttml")
-def library_repair_ttml(request: Request, _: None = Depends(require_auth)):
-    """Queue one all-library repair of embedded and sidecar TTML timing."""
-    from .library.actions import repair_ttml_all_libraries
-
-    job_id = tasks.run_task(
-        "repair_ttml",
-        "Repair TTML lyrics (all libraries)",
-        lambda ctx: repair_ttml_all_libraries(ctx=ctx),
-    )
-    return _toast_response(
-        "/queue",
-        "TTML repair queued for all libraries — track progress on the Queue page.",
-        job_id=job_id,
-    )
-
-
 @app.post("/library/actions")
 async def library_actions_run(
     request: Request,
@@ -3783,6 +3793,53 @@ def library_find_missing_tracks(
                             lambda ctx: find_missing_tracks(folder_id, ctx=ctx))
     back = f"/completions?{urlencode({'section': 'missing-tracks', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
     return _action_response(request, back, "Incomplete-album comparison queued.", job_id=job_id)
+
+
+@app.post("/library/incomplete/{album_id}/complete")
+def library_complete_album(
+    album_id: int,
+    request: Request,
+    _: None = Depends(require_auth),
+    page: int = Form(1),
+    page_size: int = Form(50),
+):
+    back = f"/completions?{urlencode({'section': 'missing-tracks', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
+    if not album_completion.configured():
+        return _action_response(
+            request, back, "Album completion is disabled or not configured.", "error"
+        )
+    with session() as s:
+        album = s.get(IncompleteAlbum, album_id)
+        if (
+            not album
+            or album.library_folder_id is None
+            or album.stale
+            or not album.inventory_complete
+            or not album.release_tracks_json
+            or not any(slot.get("status") == "missing" for slot in album.release_tracks_json)
+        ):
+            return _action_response(
+                request,
+                back,
+                "This album has no fresh, definite missing slots. Refresh Library Health first.",
+                "error",
+            )
+        folder_id, release_id, title = (
+            album.library_folder_id, album.mb_album_id, album.album
+        )
+    try:
+        job_id = album_completion.queue(folder_id, release_id, title)
+    except Exception:
+        log.exception("failed to queue album completion for %s", release_id)
+        return _action_response(
+            request, back, "Album completion could not be queued; check the configuration.", "error"
+        )
+    return _action_response(
+        request,
+        back,
+        "Album completion queued. Downloads are staged and passed through the normal ingest and Review gates.",
+        job_id=job_id,
+    )
 
 
 @app.post("/library/find-duplicates")
@@ -4021,6 +4078,7 @@ def completions_section(
         ).all()
         ctx["folders"] = folders
         ctx["folder_labels"] = {f.id: (f.label or f.path) for f in folders}
+        ctx["album_completion_enabled"] = album_completion.configured()
 
         if name == "missing-tracks":
             total = s.exec(select(func.count(IncompleteAlbum.id))).one() or 0
@@ -4164,8 +4222,9 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                     fetched += 1
             except tasks.TaskCancelled:
                 raise
-            except Exception:
+            except Exception as exc:
                 log.exception("completions: lyrics fetch failed for track %s", track_id)
+                ctx.log(f"Lyrics fetch failed for track {track_id}: {exc}")
             ctx.progress(i, len(track_ids))
         ctx.log(f"Lyrics fetched for {fetched}/{len(track_ids)} track(s)")
         return {"processed": len(track_ids), "fetched": fetched}
@@ -4237,8 +4296,9 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                 fetched += 1
             except tasks.TaskCancelled:
                 raise
-            except Exception:
+            except Exception as exc:
                 log.exception("completions: cover fetch failed for %s", path)
+                ctx.log(f"Cover fetch failed for {path}: {exc}")
             ctx.progress(i, len(track_ids), item=path.name)
         ctx.log(f"Covers fetched for {fetched}/{len(track_ids)} track(s)")
         return {"processed": len(track_ids), "fetched": fetched}
@@ -4266,14 +4326,16 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                 try:
                     rec = mbq.fetch_recording(mb_track_id)
                     genres = mbq.derive_genres(rec.get("tag-list") or [])
-                except Exception:
+                except Exception as exc:
                     log.exception("completions: recording genre lookup failed for %s", path)
+                    ctx.log(f"Recording genre lookup failed for {path}: {exc}")
             if not genres and mb_rg_id:
                 try:
                     rg = mbq.fetch_release_group(mb_rg_id)
                     genres = mbq.derive_genres(rg.get("tag-list") or [])
-                except Exception:
+                except Exception as exc:
                     log.exception("completions: release-group genre lookup failed for %s", path)
+                    ctx.log(f"Release-group genre lookup failed for {path}: {exc}")
             ctx.check_cancelled()
             if genres:
                 with path_lock(path):
@@ -4283,8 +4345,9 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                 filled += 1
         except tasks.TaskCancelled:
             raise
-        except Exception:
+        except Exception as exc:
             log.exception("completions: genre fix failed for %s", path)
+            ctx.log(f"Genre fix failed for {path}: {exc}")
         ctx.progress(i, len(track_ids), item=path.name)
     ctx.log(f"Genres filled for {filled}/{len(track_ids)} track(s)")
     return {"processed": len(track_ids), "tagged": filled}

@@ -48,7 +48,7 @@ def _host_is_blocked(host: str) -> bool:
             ip = ipaddress.ip_address(info[4][0])
         except ValueError:
             return True
-        if not ip.is_global:
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
             return True
     return False
 

@@ -36,6 +36,12 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 | **Schedules** (`/schedule`) | Schedule scans, organize, lyric or cover fetches, cleanup, and backups. Cron uses the display timezone. Re-tagging is manual. |
 | **Settings and Help** (`/settings`, `/docs`) | Configure tagging, intake, webhooks, and backups; rebuild the library database index without modifying audio files; find task instructions in Help. |
 
+Use **Settings → Library index** when the index needs reconciling with files on
+disk. Wait for active jobs to finish and verify every configured library mount
+is available. Unreadable audio headers and suspicious file loss stop the
+rebuild before it updates the index. After a successful rebuild, refresh the
+Library Health snapshot reports.
+
 The sidebar stays visible on desktop; use **Menu** on narrow screens. Running
 work stays at the top as you scroll. Queue and completion popups dismiss after
 about ten seconds; look in **Activity** for the outcome. Use **Back to top** in

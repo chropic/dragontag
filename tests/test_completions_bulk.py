@@ -212,6 +212,31 @@ def test_health_genre_zero_result_logs_why(folder, monkeypatch):
     assert "No usable MusicBrainz genres were found" in "\n".join(logs)
 
 
+def test_existing_genre_clears_stale_finding_without_musicbrainz_id(folder, monkeypatch):
+    folder_id, root = folder
+    path = root / "track.wav"
+    path.touch()
+    track_id = _track(folder_id, path)
+    with session() as s:
+        item = HealthItem(
+            category="missing_genre", track_id=track_id, path=str(path),
+            library_folder_id=folder_id,
+        )
+        s.add(item)
+        s.commit()
+        s.refresh(item)
+        item_id = item.id
+    monkeypatch.setattr("dragontag.app.tagging.partial.read_genre", lambda _: ["Jazz"])
+    ctx = SimpleNamespace(
+        check_cancelled=lambda: None, progress=lambda *args, **kwargs: None,
+        log=lambda _: None,
+    )
+
+    assert main_mod._run_completions_fix("genres", (track_id,), ctx)["tagged"] == 0
+    with session() as s:
+        assert s.get(HealthItem, item_id) is None
+
+
 def test_cover_sidecar_failure_keeps_embedded_success_and_other_findings(
     folder, monkeypatch,
 ):

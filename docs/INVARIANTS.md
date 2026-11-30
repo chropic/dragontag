@@ -27,7 +27,10 @@ if compensation fails, report `DIVERGED` and the true path. See
 Non-overwrite movement must publish without replacing a destination created
 concurrently. Cross-filesystem movement copies to a destination-side temporary
 file, verifies it before publication, and retains the source until publication
-succeeds. A failed copy or publish must never destroy the only source.
+succeeds. A link or rename can return `EXDEV` across Linux bind mounts even
+when both paths report the same device ID; fall back to a staged copy. A failed
+copy or publish must never destroy the only source, and a replacement file at
+the source path must not be unlinked as cleanup.
 
 **Resolve destination directories through one choke point.** Use
 `library/paths.py::build_destination(..., ensure_dirs=True)` for canonical
@@ -85,12 +88,13 @@ untouched. Intentional library emptying must use explicit library management.
 See `test_scanner_prune.py`.
 
 The Settings index rebuild is index-only: it never mutates library audio, keeps
-track IDs, protection, and existing job links for unchanged paths, and marks
-derived health/incomplete-album snapshots stale. It validates every configured
-root and reads every candidate before its single reconciliation transaction;
-unreadable roots/files, changed inventories, suspicious mass disappearance, or
-concurrent index changes abort without pruning. It does not replace the
-database or erase job, review, schedule, or audit history.
+track IDs, protection, and existing job links for unchanged paths. It clears
+affected health findings and marks incomplete-album snapshots stale. It
+validates every configured root and requires a readable audio header for each
+candidate, including untagged files. Unreadable roots or headers, changed
+inventories, suspicious mass disappearance, or concurrent index changes abort
+without pruning. It does not replace the database or erase job, review,
+schedule, or audit history.
 
 ## Tags and identification
 

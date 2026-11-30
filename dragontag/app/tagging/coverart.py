@@ -23,8 +23,7 @@ _CAA_BASE = "https://coverartarchive.org"
 _IMAGE_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB
 _JSON_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB
 # Decompression-bomb guard: a small byte stream can still declare an enormous
-# pixel grid. Check the (cheap, header-only) declared size before decoding
-# further with convert()/save(), which allocate the full pixel buffer.
+# pixel grid. Check the declared size before allocating the pixel buffer.
 _MAX_DECODE_PIXELS = 40_000_000
 
 
@@ -72,6 +71,7 @@ def _probe_image(data: bytes) -> CoverArt | None:
             w, h = im.size
             if w * h > _MAX_DECODE_PIXELS:
                 return None
+            im.load()
             if im.format == "PNG":
                 return CoverArt(data=data, mime="image/png", width=w, height=h)
             if im.format in ("JPEG", "MPO"):
@@ -87,24 +87,19 @@ def _pick_and_download(images: list[dict]) -> CoverArt | None:
     """Given CAA's ``images`` list (already filtered to ``front``), download
     the best version available. Returns ``None`` if every URL fails.
 
-    Strategy: take the first front-flagged image (CAA orders by quality) and
-    try its `image` (original) first, then progressively smaller thumbnails.
+    Try each front-flagged image in CAA order, starting with its original
+    and falling back to progressively smaller thumbnails.
     Falling back to thumbnails matters because the originals are sometimes
     enormous TIFFs that other tools can't read.
     """
-    if not images:
-        return None
-    img = images[0]
-
     candidates: list[str] = []
-    if img.get("image"):
-        candidates.append(img["image"])
-    thumbs = img.get("thumbnails", {}) or {}
-    for k in ("1200", "large", "500", "small", "250"):
-        if k in thumbs:
-            candidates.append(thumbs[k])
+    for img in images:
+        if img.get("image"):
+            candidates.append(img["image"])
+        thumbs = img.get("thumbnails") or {}
+        candidates.extend(thumbs[k] for k in ("1200", "large", "500", "small", "250") if thumbs.get(k))
 
-    for url in candidates:
+    for url in dict.fromkeys(candidates):
         try:
             # CAA image URLs redirect to archive.org mirrors, so redirects stay
             # enabled; the size cap still bounds memory use.

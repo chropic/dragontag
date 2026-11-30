@@ -11,7 +11,9 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from errno import EXDEV
 from pathlib import Path
+from stat import S_ISREG
 
 
 @dataclass
@@ -66,7 +68,7 @@ def _same_filesystem(source: Path, destination: Path) -> bool:
 
 def _temporary_path(destination: Path) -> Path:
     fd, name = tempfile.mkstemp(
-        dir=str(destination.parent), prefix=".dgmove-", suffix=destination.suffix
+        dir=str(destination.parent), prefix=".dgmove-"
     )
     os.close(fd)
     return Path(name)
@@ -89,11 +91,10 @@ def _discard_temp(path: Path) -> None:
 
 
 def _remove_published_if_ours(
-    destination: Path, reference: Path, source: Path
+    destination: Path, reference: Path, source: Path, original: os.stat_result,
 ) -> None:
     try:
-        source.stat()
-        if os.path.samefile(str(destination), str(reference)):
+        if _source_matches(source, original) and os.path.samefile(destination, reference):
             destination.unlink()
     except OSError:
         # Leave a recoverable duplicate if the source vanished or another
@@ -105,21 +106,25 @@ def _move_new(source: Path, destination: Path) -> MoveResult:
     """Publish a new destination atomically without replacing a racing file."""
     # shortcut: atomic no-clobber publish requires hard-link support; use a
     # platform-specific no-replace rename if the target filesystem lacks it.
-    src_stat = source.stat()
+    src_stat = _regular_source(source)
     if _same_filesystem(source, destination):
         try:
             os.link(str(source), str(destination))
         except FileExistsError:
             return MoveResult(moved=False, destination=destination, conflict=True)
-        try:
-            _verify_size(destination, src_stat.st_size)
-            if not os.path.samefile(str(destination), str(source)):
-                raise OSError(f"move destination changed during publish: {destination}")
-            source.unlink()
-        except BaseException:
-            _remove_published_if_ours(destination, source, source)
-            raise
-        return MoveResult(moved=True, destination=destination)
+        except OSError as exc:
+            if exc.errno != EXDEV:
+                raise
+        else:
+            try:
+                _verify_size(destination, src_stat.st_size)
+                if not os.path.samefile(str(destination), str(source)):
+                    raise OSError(f"move destination changed during publish: {destination}")
+                _unlink_source(source, src_stat)
+            except BaseException:
+                _remove_published_if_ours(destination, source, source, src_stat)
+                raise
+            return MoveResult(moved=True, destination=destination)
 
     # Cross-filesystem copies are staged beside the destination. Keep the
     # source until the complete copy is verified and exclusively published.
@@ -135,13 +140,34 @@ def _move_new(source: Path, destination: Path) -> MoveResult:
             _verify_size(destination, src_stat.st_size)
             if not os.path.samefile(str(destination), str(tmp_path)):
                 raise OSError(f"move destination changed during publish: {destination}")
-            source.unlink()
+            _unlink_source(source, src_stat)
         except BaseException:
-            _remove_published_if_ours(destination, tmp_path, source)
+            _remove_published_if_ours(destination, tmp_path, source, src_stat)
             raise
         return MoveResult(moved=True, destination=destination)
     finally:
         _discard_temp(tmp_path)
+
+
+def _regular_source(source: Path) -> os.stat_result:
+    info = source.lstat()
+    if not S_ISREG(info.st_mode):
+        raise OSError(f"Move source is not a regular file: {source}")
+    return info
+
+
+def _source_matches(source: Path, original: os.stat_result) -> bool:
+    current = _regular_source(source)
+    return (
+        os.path.samestat(original, current)
+        and (current.st_size, current.st_mtime_ns) == (original.st_size, original.st_mtime_ns)
+    )
+
+
+def _unlink_source(source: Path, original: os.stat_result) -> None:
+    if not _source_matches(source, original):
+        raise OSError(f"Move source changed before removal: {source}")
+    source.unlink()
 
 
 def _staged_replace(source: Path, destination: Path) -> Path:
@@ -152,20 +178,24 @@ def _staged_replace(source: Path, destination: Path) -> Path:
     with an exclusive hard link on failure; a cross-filesystem source remains
     in place until its staged copy is verified and published.
     """
-    src_stat = source.stat()
-    same_filesystem = _same_filesystem(source, destination)
+    src_stat = _regular_source(source)
     tmp_path = _temporary_path(destination)
     source_in_tmp = False
     try:
-        if same_filesystem:
-            os.rename(str(source), str(tmp_path))
-            source_in_tmp = True
-        else:
+        if _same_filesystem(source, destination):
+            try:
+                os.rename(str(source), str(tmp_path))
+            except OSError as exc:
+                if exc.errno != EXDEV:
+                    raise
+            else:
+                source_in_tmp = True
+        if not source_in_tmp:
             shutil.copy2(str(source), str(tmp_path))
         _verify_size(tmp_path, src_stat.st_size)
         os.replace(tmp_path, destination)
-        if not same_filesystem:
-            source.unlink()
+        if not source_in_tmp:
+            _unlink_source(source, src_stat)
     except BaseException:
         if source_in_tmp:
             try:

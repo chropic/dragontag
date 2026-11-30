@@ -7,10 +7,12 @@ moves, or deletes files.
 from __future__ import annotations
 
 import os
+from collections import Counter
+from itertools import batched
 from pathlib import Path
 from stat import S_ISDIR, S_ISLNK, S_ISREG
 
-from sqlalchemy import or_
+from sqlalchemy import text
 from sqlmodel import select
 
 from ..config import env, settings
@@ -18,6 +20,7 @@ from ..db import session
 from ..identify.existing_tags import read as read_existing
 from ..ingest.pipeline import SUPPORTED_EXTS
 from ..models import (
+    ACTIVE_JOB_STATUSES,
     HealthItem,
     IncompleteAlbum,
     Job,
@@ -27,7 +30,7 @@ from ..models import (
 from ..timeutil import now_utc
 from . import filelock
 from .filters import is_path_excluded
-from .scanner import _parse_num, _parse_total
+from .scanner import _track_fields
 
 
 def _overlaps(first: Path, second: Path) -> bool:
@@ -179,30 +182,6 @@ def _inventory_root(
     return present, audio, directories
 
 
-def _track_fields(raw: dict, folder_id: int, now) -> dict:
-    return {
-        "library_folder_id": folder_id,
-        "title": raw.get("title"),
-        "artist": raw.get("artist"),
-        "album": raw.get("album"),
-        "album_artist": raw.get("album_artist"),
-        "track_num": _parse_num(raw.get("track")),
-        "track_total": _parse_total(raw.get("track")) or _parse_num(raw.get("track_total")),
-        "disc_num": _parse_num(raw.get("disc")),
-        "disc_total": _parse_total(raw.get("disc"))
-        or _parse_num(raw.get("disc_total")),
-        "duration": raw.get("duration"),
-        "mb_track_id": raw.get("mb_track_id"),
-        "mb_album_id": raw.get("mb_album_id"),
-        "mb_release_track_id": raw.get("mb_release_track_id"),
-        "mb_release_group_id": raw.get("mb_release_group_id"),
-        "mb_album_artist_id": raw.get("mb_album_artist_id"),
-        "advisory": raw.get("advisory"),
-        "has_lyrics": bool(raw.get("has_lyrics")),
-        "last_seen": now,
-    }
-
-
 def rebuild_library_index(ctx=None) -> dict[str, int]:
     """Reconcile every configured folder from a complete, readable inventory.
 
@@ -266,22 +245,6 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
             (folder.id, path, signature) for path, signature in found_audio
         )
 
-    # Rows under intentionally excluded paths are not walked, but an existing
-    # path must not be mistaken for a deleted file and pruned.
-    for track in old_tracks:
-        if track.path in present_by_folder[track.library_folder_id]:
-            continue
-        path = Path(track.path)
-        try:
-            info = path.lstat()
-            if S_ISLNK(info.st_mode):
-                raise OSError(f"Symbolic links are not safe in a rebuild inventory: {path}")
-            present_by_folder[track.library_folder_id].add(track.path)
-        except (FileNotFoundError, NotADirectoryError):
-            pass
-        except OSError as exc:
-            raise OSError(f"Could not verify indexed path: {path}") from exc
-
     records: dict[str, tuple[int, dict]] = {}
     lock_paths = [path for _folder_id, path, _signature_value in audio]
     lock_paths.extend(Path(track.path) for track in old_tracks)
@@ -292,9 +255,7 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
             if _path_signature(path) != expected_signature:
                 raise OSError(f"Library changed during rebuild: {path}")
             try:
-                with path.open("rb") as audio_file:
-                    audio_file.read(1)
-                raw = read_existing(path)
+                raw = read_existing(path, strict=True)
             except Exception as exc:
                 raise OSError(f"Could not read audio metadata: {path}") from exc
             if _path_signature(path) != expected_signature:
@@ -303,10 +264,15 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
                 raise OSError(f"Audio path appears in more than one library root: {path}")
             records[str(path)] = (folder_id, raw)
             if ctx:
-                ctx.progress(len(records), item=path.name)
+                ctx.progress(len(records), len(audio), item=path.name)
 
-        # Catch additions/removals while the directory walk or metadata reads
-        # were in progress, before any database row can be changed.
+        # Catch changes to early files while later files were being read, as
+        # well as additions/removals during the walk.
+        for _, path, expected_signature in audio:
+            if ctx:
+                ctx.check_cancelled()
+            if _path_signature(path) != expected_signature:
+                raise OSError(f"Library changed during rebuild: {path}")
         for directory, expected_signature in directories.items():
             try:
                 current = directory.stat(follow_symlinks=False)
@@ -315,10 +281,34 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
             if _signature(current) != expected_signature:
                 raise OSError(f"Library changed during rebuild: {directory}")
 
+        # Existing rows under intentionally excluded directories are not in
+        # the inventory. Check them directly before deciding what to prune.
+        for track in old_tracks:
+            if ctx:
+                ctx.check_cancelled()
+            present = present_by_folder[track.library_folder_id]
+            if track.path not in present:
+                path = Path(track.path)
+                try:
+                    info = path.lstat()
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as exc:
+                    raise OSError(f"Could not verify indexed path: {path}") from exc
+                if S_ISLNK(info.st_mode):
+                    raise OSError(f"Symbolic links are not safe in a rebuild inventory: {path}")
+                present.add(track.path)
+
         if ctx:
             ctx.check_cancelled()
 
         with session() as s, s.begin():
+            # Claim the SQLite write transaction before validating the index.
+            s.execute(text("BEGIN IMMEDIATE"))
+            if ctx and s.exec(select(Job.id).where(
+                Job.id != ctx.job_id, Job.status.in_(ACTIVE_JOB_STATUSES),
+            )).first() is not None:
+                raise OSError("Another job started during the library-index rebuild; retry when idle")
             current_folders = s.exec(
                 select(LibraryFolder).order_by(LibraryFolder.priority, LibraryFolder.id)
             ).all()
@@ -341,19 +331,22 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
                 if track.path not in present_by_folder[track.library_folder_id]:
                     missing_by_folder[track.library_folder_id].append(track)
 
+            indexed_counts = Counter(track.library_folder_id for track in current_tracks)
+            scanned_counts = Counter(folder_id for folder_id, _ in records.values())
             for folder_id, missing in missing_by_folder.items():
-                rows = [track for track in current_tracks if track.library_folder_id == folder_id]
-                scanned = sum(record[0] == folder_id for record in records.values())
-                if rows and scanned == 0:
+                indexed = indexed_counts[folder_id]
+                if indexed and not scanned_counts[folder_id]:
                     raise OSError(
-                        "scan found no audio files; refusing to prune an unverifiable library"
+                        f"{roots_by_folder[folder_id][0]}: scan found no audio files; "
+                        "refusing to prune an unverifiable library"
                     )
-                if rows and (
-                    len(missing) == len(rows)
-                    or (len(rows) >= 3 and len(missing) * 3 >= len(rows) * 2)
+                if indexed and (
+                    len(missing) == indexed
+                    or (indexed >= 3 and len(missing) * 3 >= indexed * 2)
                 ):
                     raise OSError(
-                        f"scan would prune {len(missing)} of {len(rows)} tracks; "
+                        f"{roots_by_folder[folder_id][0]}: "
+                        f"scan would prune {len(missing)} of {indexed} tracks; "
                         "refusing suspicious mass pruning"
                     )
 
@@ -381,19 +374,22 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
             pruned = [track for rows in missing_by_folder.values() for track in rows]
             pruned_ids = [track.id for track in pruned]
             stale_track_ids = refreshed_track_ids.union(pruned_ids)
-            if pruned_ids:
-                for job in s.exec(select(Job).where(Job.track_id.in_(pruned_ids))).all():
+            for ids in batched(pruned_ids, 500):
+                for job in s.exec(select(Job).where(Job.track_id.in_(ids))).all():
                     job.track_id = None
                     s.add(job)
 
             health_items = s.exec(
                 select(HealthItem).where(
-                    or_(
-                        HealthItem.library_folder_id.in_(folder_ids),
-                        HealthItem.track_id.in_(stale_track_ids),
-                    )
+                    HealthItem.library_folder_id.in_(folder_ids)
                 )
             ).all()
+            for ids in batched(stale_track_ids, 500):
+                health_items.extend(s.exec(select(HealthItem).where(
+                    HealthItem.track_id.in_(ids),
+                    (HealthItem.library_folder_id.is_(None)
+                     | HealthItem.library_folder_id.not_in(folder_ids)),
+                )).all())
             for item in health_items:
                 s.delete(item)
             s.flush()

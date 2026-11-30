@@ -1,9 +1,12 @@
+import sqlite3
+import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from sqlmodel import select
+from sqlalchemy import event
+from sqlmodel import Session, SQLModel, create_engine, select
 
-from dragontag.app.db import session
 from dragontag.app.library import rebuild
 from dragontag.app.models import (
     HealthItem,
@@ -15,42 +18,31 @@ from dragontag.app.models import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_database(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'index.db'}")
+
+    @event.listens_for(engine, "connect")
+    def limit_parameters(connection, _record):
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 550)
+
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(rebuild, "session", lambda: Session(engine))
+    yield
+    engine.dispose()
+
+
 @pytest.fixture()
 def library(tmp_path):
     root = tmp_path / "library"
     root.mkdir()
-    with session() as s:
+    with rebuild.session() as s:
         folder = LibraryFolder(path=str(root), label="rebuild test")
         s.add(folder)
         s.commit()
         s.refresh(folder)
         folder_id = folder.id
-    yield folder_id, root
-    with session() as s:
-        prefix = str(root) + "/"
-        for job in s.exec(select(Job)).all():
-            if (
-                job.source_path.startswith(prefix)
-                or (job.destination_path or "").startswith(prefix)
-            ):
-                s.delete(job)
-        for item in s.exec(select(HealthItem)).all():
-            if item.path == str(root) or item.path.startswith(prefix):
-                s.delete(item)
-        for job in s.exec(select(Job).where(Job.track_id.in_(
-            select(Track.id).where(Track.library_folder_id == folder_id)
-        ))).all():
-            job.track_id = None
-            s.add(job)
-        for model in (HealthItem, IncompleteAlbum, Track):
-            for row in s.exec(
-                select(model).where(model.library_folder_id == folder_id)
-            ).all():
-                s.delete(row)
-        folder = s.get(LibraryFolder, folder_id)
-        if folder:
-            s.delete(folder)
-        s.commit()
+    return folder_id, root
 
 
 def _touch(path: Path) -> None:
@@ -58,7 +50,7 @@ def _touch(path: Path) -> None:
     path.write_bytes(b"audio bytes stay unchanged")
 
 
-def _tags(path: Path) -> dict:
+def _tags(path: Path, *, strict: bool = False) -> dict:
     return {
         "title": f"new {path.stem}",
         "artist": "Artist",
@@ -85,7 +77,7 @@ def test_rebuild_updates_by_path_and_prunes_with_references(library, monkeypatch
     _touch(keep_path)
     _touch(new_path)
 
-    with session() as s:
+    with rebuild.session() as s:
         keep = Track(
             path=str(keep_path), library_folder_id=folder_id, title="old",
             protected=True,
@@ -135,17 +127,13 @@ def test_rebuild_updates_by_path_and_prunes_with_references(library, monkeypatch
     before_bytes = keep_path.read_bytes()
     result = rebuild.rebuild_library_index()
 
-    # The rebuild intentionally covers every configured root; other tests may
-    # leave unrelated library rows in the session-wide test database.
-    assert result["scanned"] >= 2
-    assert result["created"] >= 1
-    assert result["updated"] >= 1
-    assert result["pruned"] >= 1
-    assert result["health_invalidated"] >= 3
-    assert result["incomplete_marked_stale"] >= 1
+    assert result == {
+        "folders": 1, "scanned": 2, "created": 1, "updated": 1, "pruned": 1,
+        "health_invalidated": 3, "incomplete_marked_stale": 1,
+    }
     assert keep_path.read_bytes() == before_bytes
     assert new_path.read_bytes() == before_bytes
-    with session() as s:
+    with rebuild.session() as s:
         keep = s.get(Track, keep_id)
         new = s.exec(select(Track).where(Track.path == str(new_path))).one()
         assert keep is not None and keep.id == keep_id and keep.protected
@@ -174,26 +162,26 @@ def test_rebuild_uses_separate_total_for_bare_track_number(library, monkeypatch)
     monkeypatch.setattr(
         rebuild,
         "read_existing",
-        lambda _path: {"title": "Bare track number", "track": "03", "track_total": "12"},
+        lambda _path, *, strict: {"title": "Bare track number", "track": "03", "track_total": "12"},
     )
 
     rebuild.rebuild_library_index()
 
-    with session() as s:
+    with rebuild.session() as s:
         track = s.exec(select(Track).where(Track.path == str(path))).one()
     assert track.track_num == 3
     assert track.track_total == 12
     assert track.library_folder_id == folder_id
 
 
-def test_unreadable_inventory_leaves_index_and_snapshots_unchanged(
-    library, monkeypatch
-):
+def test_corrupt_audio_leaves_index_and_snapshots_unchanged(library):
     folder_id, root = library
-    paths = [root / "a.flac", root / "b.flac"]
-    for path in paths:
-        _touch(path)
-    with session() as s:
+    paths = [root / "a.wav", root / "b.flac"]
+    with wave.open(str(paths[0]), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x00\x00")
+    paths[1].write_bytes(b"fLaC")
+    with rebuild.session() as s:
         tracks = [
             Track(path=str(path), library_folder_id=folder_id, title="old")
             for path in paths
@@ -218,20 +206,70 @@ def test_unreadable_inventory_leaves_index_and_snapshots_unchanged(
         s.commit()
         job_id, health_id, album_id = job.id, health.id, album.id
 
-    def unreadable(path):
-        if Path(path).name == "b.flac":
-            raise PermissionError("unreadable")
-        return _tags(path)
-
-    monkeypatch.setattr(rebuild, "read_existing", unreadable)
-    with pytest.raises(OSError, match="Could not read audio metadata"):
+    with pytest.raises(OSError, match=r"Could not read audio metadata: .*b\.flac"):
         rebuild.rebuild_library_index()
 
-    with session() as s:
+    with rebuild.session() as s:
         assert [s.get(Track, track_id).title for track_id in ids] == ["old", "old"]
         assert s.get(Job, job_id).track_id == ids[0]
         assert s.get(HealthItem, health_id) is not None
         assert s.get(IncompleteAlbum, album_id).stale is False
+
+
+def test_rebuild_detects_an_early_track_changed_during_later_read(library, monkeypatch):
+    _, root = library
+    first, last = root / "a.flac", root / "b.flac"
+    _touch(first)
+    _touch(last)
+
+    def read(path, *, strict):
+        if path == last:
+            first.write_bytes(b"changed in place")
+        return _tags(path)
+
+    monkeypatch.setattr(rebuild, "read_existing", read)
+    with pytest.raises(OSError, match=r"Library changed during rebuild: .*a\.flac"):
+        rebuild.rebuild_library_index()
+    with rebuild.session() as s:
+        assert not s.exec(select(Track)).all()
+
+
+def test_rebuild_invalidates_findings_beyond_sqlite_parameter_limit(library, monkeypatch):
+    folder_id, root = library
+    tracks = [Track(path=str(root / f"{i}.wav"), library_folder_id=folder_id) for i in range(560)]
+    with rebuild.session() as s:
+        s.add_all(tracks)
+        s.flush()
+        for track in tracks:
+            _touch(Path(track.path))
+            s.add(HealthItem(category="legacy", path=track.path, track_id=track.id))
+        s.commit()
+    monkeypatch.setattr(rebuild, "read_existing", _tags)
+
+    result = rebuild.rebuild_library_index()
+
+    assert result["updated"] == result["health_invalidated"] == len(tracks)
+
+
+def test_rebuild_refuses_to_commit_if_a_job_started_during_inventory(library, monkeypatch):
+    _, root = library
+    _touch(root / "song.wav")
+
+    def read(path, *, strict):
+        with rebuild.session() as s:
+            s.add(Job(source_path="new-task", original_name="New task", status=JobStatus.running))
+            s.commit()
+        return _tags(path)
+
+    monkeypatch.setattr(rebuild, "read_existing", read)
+    ctx = SimpleNamespace(
+        job_id=-1, check_cancelled=lambda: None, log=lambda _: None,
+        progress=lambda *args, **kwargs: None,
+    )
+    with pytest.raises(OSError, match="Another job started"):
+        rebuild.rebuild_library_index(ctx)
+    with rebuild.session() as s:
+        assert not s.exec(select(Track)).all()
 
 
 def test_unreadable_subdirectory_fails_before_pruning(library, monkeypatch):
@@ -239,7 +277,7 @@ def test_unreadable_subdirectory_fails_before_pruning(library, monkeypatch):
     subdir = root / "Album"
     subdir.mkdir()
     _touch(subdir / "track.flac")
-    with session() as s:
+    with rebuild.session() as s:
         track = Track(
             path=str(root / "gone.flac"), library_folder_id=folder_id,
         )
@@ -259,7 +297,7 @@ def test_unreadable_subdirectory_fails_before_pruning(library, monkeypatch):
     with pytest.raises(OSError, match="Could not completely scan"):
         rebuild.rebuild_library_index()
 
-    with session() as s:
+    with rebuild.session() as s:
         assert s.get(Track, track_id) is not None
 
 
@@ -267,7 +305,7 @@ def test_suspicious_mass_prune_keeps_everything(library, monkeypatch):
     folder_id, root = library
     present = root / "present.flac"
     _touch(present)
-    with session() as s:
+    with rebuild.session() as s:
         tracks = [
             Track(
                 path=str(root / f"gone-{index}.flac"),
@@ -293,7 +331,7 @@ def test_suspicious_mass_prune_keeps_everything(library, monkeypatch):
     with pytest.raises(OSError, match="refusing suspicious mass pruning"):
         rebuild.rebuild_library_index()
 
-    with session() as s:
+    with rebuild.session() as s:
         assert all(s.get(Track, track_id) is not None for track_id in track_ids)
         assert s.get(Job, job_id).track_id == track_ids[0]
 
@@ -302,7 +340,7 @@ def test_symlink_library_root_is_rejected(library, tmp_path):
     _folder_id, root = library
     link = tmp_path / "library-link"
     link.symlink_to(root, target_is_directory=True)
-    with session() as s:
+    with rebuild.session() as s:
         folder = LibraryFolder(path=str(link), label="unsafe")
         s.add(folder)
         s.commit()
@@ -313,7 +351,7 @@ def test_symlink_library_root_is_rejected(library, tmp_path):
         with pytest.raises(OSError, match="unsafe"):
             rebuild.rebuild_library_index()
     finally:
-        with session() as s:
+        with rebuild.session() as s:
             folder = s.get(LibraryFolder, unsafe_id)
             if folder:
                 s.delete(folder)

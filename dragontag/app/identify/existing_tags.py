@@ -44,16 +44,21 @@ def _coerce(v: Any) -> str | None:
     return str(v)
 
 
-def read(path: Path) -> dict[str, Any]:
+def read(path: Path, *, strict: bool = False) -> dict[str, Any]:
+    """Read normalized tags; strict callers require a recognized audio header."""
     try:
         f = mutagen.File(str(path), easy=False)
     except Exception:
+        if strict:
+            raise
         # Truncated / corrupt-but-known file: mutagen raises (HeaderNotFoundError,
         # MutagenError, …). Degrade to "no clues" so the pipeline falls back to
         # the filename + MB search and routes to review, instead of erroring the
         # whole job on an unreadable header.
         return {"duration": None}
     if f is None:
+        if strict:
+            raise ValueError(f"Unrecognized audio format: {path}")
         # Unknown file type / not an audio file mutagen knows about.
         return {"duration": None}
 

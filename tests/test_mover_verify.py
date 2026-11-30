@@ -1,11 +1,53 @@
 """Mover hardening — samefile TOCTOU, verified copies, no-clobber publish."""
 import os
+from errno import EXDEV
 from pathlib import Path
 
 import pytest
 
 from dragontag.app.library import mover
 from dragontag.app.library.mover import move, write_cover_jpg
+
+
+@pytest.mark.parametrize(("overwrite", "operation"), [(False, "link"), (True, "rename")])
+def test_move_falls_back_when_equal_device_ids_hide_a_mount_boundary(
+    tmp_path, monkeypatch, overwrite, operation,
+):
+    source = tmp_path / "incoming.flac"
+    destination = tmp_path / "out" / "song.flac"
+    source.write_bytes(b"incoming")
+    original = getattr(os, operation)
+
+    def cross_mount(src, dst, *args, **kwargs):
+        if Path(src) == source:
+            raise OSError(EXDEV, "separate bind mounts")
+        return original(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(mover.os, operation, cross_mount)
+
+    assert move(source, destination, overwrite=overwrite).moved
+    assert destination.read_bytes() == b"incoming"
+    assert not source.exists()
+
+
+def test_verified_copy_does_not_unlink_a_replacement_source(tmp_path, monkeypatch):
+    source = tmp_path / "incoming.flac"
+    destination = tmp_path / "out" / "song.flac"
+    replacement = tmp_path / "replacement"
+    source.write_bytes(b"incoming")
+    replacement.write_bytes(b"new file")
+    copy = mover.shutil.copy2
+
+    def copy_and_replace(src, dst):
+        copy(src, dst)
+        replacement.replace(source)
+
+    monkeypatch.setattr(mover, "_same_filesystem", lambda *_: False)
+    monkeypatch.setattr(mover.shutil, "copy2", copy_and_replace)
+    with pytest.raises(OSError, match="Move source changed"):
+        move(source, destination)
+    assert source.read_bytes() == b"new file"
+    assert destination.read_bytes() == b"incoming"
 
 
 def test_samefile_does_not_raise_when_source_vanishes(tmp_path: Path, monkeypatch):

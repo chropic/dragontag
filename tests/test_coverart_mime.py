@@ -90,6 +90,22 @@ def test_invalid_cover_response_tries_next_candidate(monkeypatch):
     assert art is not None and art.data == good_image and art.mime == "image/png"
 
 
+def test_truncated_image_falls_back_to_next_front_cover(monkeypatch):
+    from dragontag.app import net
+
+    broken = _img("JPEG")[:-50]
+    assert Image.open(BytesIO(broken)).size == (100, 100)
+    good = _img("PNG")
+    monkeypatch.setattr(
+        net.requests, "get",
+        lambda url, **kw: _Resp(broken if url.endswith("first") else good),
+    )
+    art = coverart._pick_and_download([
+        {"image": "https://example.com/first"}, {"image": "https://example.com/second"},
+    ])
+    assert art is not None and art.data == good
+
+
 # ---- metadata fetch: soft-miss vs. real failure ----
 #
 # A 404 from CAA means "no art here" and must stay a soft-miss (None). A 5xx or

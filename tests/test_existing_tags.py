@@ -1,4 +1,6 @@
 """Unit tests for the advisory/lyrics extraction added to existing_tags.read."""
+from types import SimpleNamespace
+
 from dragontag.app.identify.existing_tags import _norm_advisory, _has_lyrics
 
 
@@ -74,3 +76,21 @@ def test_read_flac_with_mp4_aliases_does_not_raise(tmp_path):
     out = existing_tags.read(p)  # must not raise
     assert out["title"] == "Song"
     assert out["artist"] == "Band"
+
+
+def test_read_separate_track_total_alias(monkeypatch):
+    from dragontag.app.identify import existing_tags
+
+    tags = {"TRACKNUMBER": ["3"], "TOTALTRACKS": ["12"]}
+    monkeypatch.setattr(
+        existing_tags.mutagen,
+        "File",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            info=SimpleNamespace(length=1), tags=tags
+        ),
+    )
+
+    out = existing_tags.read("track.flac")
+
+    assert out["track"] == "3"
+    assert out["track_total"] == "12"

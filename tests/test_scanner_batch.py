@@ -109,3 +109,19 @@ def test_rescan_updates_existing_rows(folder, monkeypatch):
         rows = s.exec(select(Track).where(Track.library_folder_id == fid)).all()
     assert len(rows) == 1                # upsert, not duplicate
     assert rows[0].title == "second"
+
+
+def test_scanner_indexes_separate_track_total(folder, monkeypatch):
+    fid, root = folder
+    _touch(root / "a.flac")
+    monkeypatch.setattr(
+        scanner,
+        "read_existing",
+        lambda _p: {"track": "3", "track_total": "12", "duration": None},
+    )
+
+    scanner.scan_folder(root, fid)
+
+    with session() as s:
+        row = s.exec(select(Track).where(Track.library_folder_id == fid)).one()
+    assert (row.track_num, row.track_total) == (3, 12)

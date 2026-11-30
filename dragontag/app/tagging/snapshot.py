@@ -23,11 +23,11 @@ _ID3_EXTS = ("mp3", "wav")
 _MP4_EXTS = ("m4a", "mp4", "m4b")
 
 
-def capture(path: Path) -> dict[str, Any]:
+def capture(path: Path) -> dict[str, Any] | None:
     """Return a JSON-safe snapshot of ``path``'s current tags.
 
-    Never raises: a snapshot failure must not break the pipeline, so on any
-    error we return an empty snapshot (revert then simply has nothing to do).
+    Returns ``None`` if the tags could not be read. A successful file with no
+    text tags returns the usual snapshot with an empty ``tags`` mapping.
     """
     ext = path.suffix.lower().lstrip(".")
     try:
@@ -38,8 +38,8 @@ def capture(path: Path) -> dict[str, Any]:
         if ext in _MP4_EXTS:
             return {"format": "mp4", "tags": _capture_mp4(path)}
     except Exception:
-        return {"format": ext, "tags": {}}
-    return {"format": ext, "tags": {}}
+        return None
+    return None
 
 
 def restore(path: Path, snapshot: dict[str, Any]) -> None:

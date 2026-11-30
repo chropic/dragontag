@@ -160,7 +160,7 @@ def _upsert_from_disk(s, path: Path, folder_id: int) -> Track:
         "album": raw.get("album"),
         "album_artist": raw.get("album_artist"),
         "track_num": _parse_num(raw.get("track")),
-        "track_total": _parse_total(raw.get("track")),
+        "track_total": _parse_total(raw.get("track")) or _parse_num(raw.get("track_total")),
         "disc_num": _parse_num(raw.get("disc")),
         "disc_total": _parse_total(raw.get("disc")) or _parse_num(raw.get("disc_total")),
         "duration": raw.get("duration"),

@@ -259,7 +259,8 @@ def test_refresh_track_syncs_numbering_advisory_and_lyrics(tmp_path, monkeypatch
         "read",
         lambda _: {
             "title": "Old", "artist": "A", "album": "Al", "album_artist": "AA",
-            "track": "03/12", "disc": "2/2", "disc_total": None,
+            "track": "03", "track_total": "12",
+            "disc": "2/2", "disc_total": None,
             "advisory": 0, "has_lyrics": False,
             "mb_track_id": "r", "mb_album_id": "l", "mb_release_group_id": "g",
         },

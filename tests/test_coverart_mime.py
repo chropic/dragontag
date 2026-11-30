@@ -70,6 +70,26 @@ def test_jpeg_cover_stays_jpeg(monkeypatch):
     assert Image.open(BytesIO(art.data)).format == "JPEG"
 
 
+def test_invalid_cover_response_tries_next_candidate(monkeypatch):
+    from dragontag.app import net
+
+    good_image = _img("PNG")
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        content = b"<html>not an image</html>" if url.endswith("broken") else good_image
+        return _Resp(content)
+
+    monkeypatch.setattr(net.requests, "get", get)
+    art = coverart._pick_and_download(
+        [{"image": "http://x/broken", "thumbnails": {"1200": "http://x/good"}}]
+    )
+
+    assert calls == ["http://x/broken", "http://x/good"]
+    assert art is not None and art.data == good_image and art.mime == "image/png"
+
+
 # ---- metadata fetch: soft-miss vs. real failure ----
 #
 # A 404 from CAA means "no art here" and must stay a soft-miss (None). A 5xx or

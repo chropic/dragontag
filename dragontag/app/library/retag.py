@@ -64,6 +64,8 @@ def apply_match(track_id: int, recording_id: str, release_id: str) -> tuple[bool
             # file's own embedded lyrics/advisory onto the outgoing tags —
             # assemble_tags brings none of its own.
             original_snapshot = _snapshot.capture(p)
+            if original_snapshot is None:
+                return False, f"{p.name}: could not snapshot existing tags; refusing to rewrite."
             info = _existing.read(p)
             if tags.advisory is None:
                 tags.advisory = info.get("advisory")

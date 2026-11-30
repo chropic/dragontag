@@ -122,6 +122,9 @@ def read(path: Path) -> dict[str, Any]:
         "----:com.apple.iTunes:MusicBrainz Album Artist Id",
     )
     out["track"] = first("TRACKNUMBER", "tracknumber", "track", "TRCK", "trkn")
+    out["track_total"] = first(
+        "TRACKTOTAL", "TOTALTRACKS", "tracktotal", "totaltracks"
+    )
     out["disc"] = first("DISCNUMBER", "discnumber", "disc", "TPOS", "disk")
     out["disc_total"] = first("DISCTOTAL", "TOTALDISCS", "totaldiscs", "disctotal")
 

@@ -28,8 +28,8 @@ def move(source: Path, destination: Path, *, overwrite: bool = False) -> MoveRes
     library destinations are created inside ``paths.build_destination``'s
     ``ensure_dirs=True`` critical section, which is what guarantees the
     case-folded resolve and the mkdir happen atomically — this mkdir is
-    idempotent by then). ``shutil.move`` handles same-FS rename (fast) and
-    cross-FS copy+delete (slow but correct) transparently.
+    idempotent by then). Non-overwrite moves publish with an exclusive hard
+    link so a destination created concurrently is never clobbered.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
@@ -52,79 +52,131 @@ def move(source: Path, destination: Path, *, overwrite: bool = False) -> MoveRes
             return MoveResult(moved=True, destination=destination)
         if not overwrite:
             return MoveResult(moved=False, destination=destination, conflict=True)
-        # Overwrite path: stage the incoming file next to destination under a
-        # temp name and swap it in with ``os.replace`` instead of unlinking
-        # destination up front. The old code deleted destination first, so a
-        # subsequent ``shutil.move`` failure (vanished source, cross-device
-        # error, permission error) permanently lost the existing file with
-        # nothing to show for it. Staging means a failed move just leaves an
-        # orphan temp behind and destination is untouched.
-        return MoveResult(
-            moved=True,
-            destination=_staged_replace(source, destination),
-        )
 
-    # Capture the source size up front so we can verify the move actually
-    # landed every byte (defense-in-depth against a silently-truncated write
-    # over a flaky network volume).
-    try:
-        src_size = source.stat().st_size
-    except OSError:
-        src_size = None
-    shutil.move(str(source), str(destination))
-    if src_size is not None:
-        dst_size = destination.stat().st_size
-        if dst_size != src_size:
-            raise OSError(
-                f"move verification failed: {destination} is {dst_size} bytes, "
-                f"expected {src_size}"
-            )
-    return MoveResult(moved=True, destination=destination)
+    if overwrite:
+        # Stage and atomically replace even if the path was initially absent:
+        # an explicit replace also applies to a destination created mid-move.
+        return MoveResult(moved=True, destination=_staged_replace(source, destination))
+    return _move_new(source, destination)
 
 
-def _staged_replace(source: Path, destination: Path) -> Path:
-    """Move ``source`` into ``destination``'s directory under a temp name,
-    verify its size, then atomically swap it over ``destination``.
+def _same_filesystem(source: Path, destination: Path) -> bool:
+    return source.stat().st_dev == destination.parent.stat().st_dev
 
-    On any failure before the final ``os.replace`` the original destination
-    is left completely untouched. If the failure happens *after* ``source``
-    was moved into the temp slot, the temp **is** the incoming file — it is
-    moved back to ``source`` (or, failing that, left behind as an orphan
-    ``.dgmove-*`` temp) rather than deleted, so a verification failure can
-    never destroy the only copy of the incoming file.
-    """
-    try:
-        src_size = source.stat().st_size
-    except OSError:
-        src_size = None
 
-    fd, tmp_name = tempfile.mkstemp(
+def _temporary_path(destination: Path) -> Path:
+    fd, name = tempfile.mkstemp(
         dir=str(destination.parent), prefix=".dgmove-", suffix=destination.suffix
     )
     os.close(fd)
-    tmp_path = Path(tmp_name)
-    tmp_path.unlink()  # mkstemp's placeholder; shutil.move needs the name free
+    return Path(name)
+
+
+def _verify_size(path: Path, expected: int) -> None:
+    actual = path.stat().st_size
+    if actual != expected:
+        raise OSError(
+            f"move verification failed: {path} is {actual} bytes, expected {expected}"
+        )
+
+
+def _discard_temp(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        # A leftover staging file is recoverable; never mask the move error.
+        pass
+
+
+def _remove_published_if_ours(
+    destination: Path, reference: Path, source: Path
+) -> None:
+    try:
+        source.stat()
+        if os.path.samefile(str(destination), str(reference)):
+            destination.unlink()
+    except OSError:
+        # Leave a recoverable duplicate if the source vanished or another
+        # process replaced the destination after our publish.
+        pass
+
+
+def _move_new(source: Path, destination: Path) -> MoveResult:
+    """Publish a new destination atomically without replacing a racing file."""
+    # shortcut: atomic no-clobber publish requires hard-link support; use a
+    # platform-specific no-replace rename if the target filesystem lacks it.
+    src_stat = source.stat()
+    if _same_filesystem(source, destination):
+        try:
+            os.link(str(source), str(destination))
+        except FileExistsError:
+            return MoveResult(moved=False, destination=destination, conflict=True)
+        try:
+            _verify_size(destination, src_stat.st_size)
+            if not os.path.samefile(str(destination), str(source)):
+                raise OSError(f"move destination changed during publish: {destination}")
+            source.unlink()
+        except BaseException:
+            _remove_published_if_ours(destination, source, source)
+            raise
+        return MoveResult(moved=True, destination=destination)
+
+    # Cross-filesystem copies are staged beside the destination. Keep the
+    # source until the complete copy is verified and exclusively published.
+    tmp_path = _temporary_path(destination)
+    try:
+        shutil.copy2(str(source), str(tmp_path))
+        _verify_size(tmp_path, src_stat.st_size)
+        try:
+            os.link(str(tmp_path), str(destination))
+        except FileExistsError:
+            return MoveResult(moved=False, destination=destination, conflict=True)
+        try:
+            _verify_size(destination, src_stat.st_size)
+            if not os.path.samefile(str(destination), str(tmp_path)):
+                raise OSError(f"move destination changed during publish: {destination}")
+            source.unlink()
+        except BaseException:
+            _remove_published_if_ours(destination, tmp_path, source)
+            raise
+        return MoveResult(moved=True, destination=destination)
+    finally:
+        _discard_temp(tmp_path)
+
+
+def _staged_replace(source: Path, destination: Path) -> Path:
+    """Stage ``source`` beside ``destination``, verify, then atomically swap.
+
+    On any failure before the final ``os.replace`` the original destination
+    is left completely untouched. A same-filesystem staged source is restored
+    with an exclusive hard link on failure; a cross-filesystem source remains
+    in place until its staged copy is verified and published.
+    """
+    src_stat = source.stat()
+    same_filesystem = _same_filesystem(source, destination)
+    tmp_path = _temporary_path(destination)
     source_in_tmp = False
     try:
-        shutil.move(str(source), str(tmp_path))
-        source_in_tmp = True
-        if src_size is not None:
-            dst_size = tmp_path.stat().st_size
-            if dst_size != src_size:
-                raise OSError(
-                    f"move verification failed: {tmp_path} is {dst_size} bytes, "
-                    f"expected {src_size}"
-                )
+        if same_filesystem:
+            os.rename(str(source), str(tmp_path))
+            source_in_tmp = True
+        else:
+            shutil.copy2(str(source), str(tmp_path))
+        _verify_size(tmp_path, src_stat.st_size)
         os.replace(tmp_path, destination)
+        if not same_filesystem:
+            source.unlink()
     except BaseException:
         if source_in_tmp:
             try:
-                shutil.move(str(tmp_path), str(source))
+                # Do not overwrite a file that appeared at the original path.
+                os.link(str(tmp_path), str(source))
+                tmp_path.unlink()
             except OSError:
                 # Leave the orphan temp — recoverable, unlike an unlink.
                 pass
         else:
-            tmp_path.unlink(missing_ok=True)
+            _discard_temp(tmp_path)
         raise
     return destination
 
@@ -142,8 +194,7 @@ def move_lyric_sidecar(old_audio: Path, new_audio: Path) -> bool:
     if src == dest or dest.exists():
         return False
     try:
-        move(src, dest, overwrite=False)
-        return True
+        return move(src, dest, overwrite=False).moved
     except OSError:
         return False
 

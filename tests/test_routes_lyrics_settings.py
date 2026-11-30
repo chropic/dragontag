@@ -82,6 +82,7 @@ def test_settings_page_has_all_controls_and_section_index(client):
         "Ingest &amp; identification", "Lyrics &amp; artwork",
         "Tag formatting &amp; genres", "File naming &amp; folders",
         "Scan filters", "Integrations", "System &amp; time zone",
+        "Library index",
     ):
         assert section in html
 
@@ -113,6 +114,9 @@ def test_settings_page_has_all_controls_and_section_index(client):
     assert not any(re.search(r"\bdisabled(?:\s|=|$)", attrs) for attrs in controls)
 
     assert 'href="#ingest-identification"' in html
+    assert 'href="#library-index"' in html
+    assert 'action="/settings/rebuild-library-index"' in html
+    assert "Audio files will not be modified" in html
     assert 'href="/backup/download"' in html
     assert 'action="/backup/restore"' in html
     assert "replaces the current database and configuration" in html

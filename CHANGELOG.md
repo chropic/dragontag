@@ -29,6 +29,8 @@
 - Version bumped to **0.2.0**. Condensed the user and frontend guides and removed repository-local Claude configuration; the tracked Git version hook is configured as described in [Versioning](docs/VERSIONING.md).
 - Restored one-off library scans and full-page album choices. Fixed Review select-all, draft state during search updates, and Stop feedback when progress switches jobs.
 - Library Health fixes submit and recheck the displayed page's track IDs. Duplicate deletion preserves shared lyric sidecars and rechecks the confirmed path; Cleanup and Prune preserve audio-bearing orphan-disc trees while quarantining dead-folder leftovers.
+- Library Health now explains no-result cover/genre/lyrics outcomes, uses the explicitly enabled release-group cover fallback, clears only verified-resolved findings, and can fetch all current missing lyrics, covers, or genres across report pages. Missing-track completion can queue every eligible album sequentially through existing slskd and ingest/Review gates.
+- Settings can rebuild the library index without changing audio files; it preserves track identity and protection and refuses unsafe or incomplete scans. Critical file-safety fixes prevent destination clobbers and retain sources until cross-filesystem moves are verified; failed tag snapshots now stop destructive rewrites. Invalid cover responses are rejected, and separate track-total tags survive rescans.
 
 ## WIP — terminal/TUI frontend redesign (Direction A)
 

@@ -181,7 +181,7 @@ def _refresh_track(s: Session, file: Path) -> None:
     track.album = info.get("album")
     track.album_artist = info.get("album_artist")
     track.track_num = _parse_num(info.get("track"))
-    track.track_total = _parse_total(info.get("track"))
+    track.track_total = _parse_total(info.get("track")) or _parse_num(info.get("track_total"))
     track.disc_num = _parse_num(info.get("disc"))
     track.disc_total = _parse_total(info.get("disc")) or _parse_num(info.get("disc_total"))
     track.advisory = info.get("advisory")

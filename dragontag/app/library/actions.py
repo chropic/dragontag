@@ -93,6 +93,12 @@ def fetch_lyrics_for_track(
         if only_missing or cfg.lyrics_skip_existing:
             current_lyrics, current_ttml = read_lyrics_bundle(path)
             if current_lyrics or current_ttml:
+                with session() as s:
+                    track = s.get(Track, track_id)
+                    if track and track.path == path_str and not track.has_lyrics:
+                        track.has_lyrics = True
+                        s.add(track)
+                        s.commit()
                 return "already_present"
 
     if ctx:
@@ -113,6 +119,12 @@ def fetch_lyrics_for_track(
         if only_missing or cfg.lyrics_skip_existing:
             current_lyrics, current_ttml = read_lyrics_bundle(path)
             if current_lyrics or current_ttml:
+                with session() as s:
+                    track = s.get(Track, track_id)
+                    if track and track.path == path_str and not track.has_lyrics:
+                        track.has_lyrics = True
+                        s.add(track)
+                        s.commit()
                 return "already_present"
         write_lyrics(path, fetched.text, advisory, fetched.ttml)
 

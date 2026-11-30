@@ -27,14 +27,14 @@ High-confidence matches flow through hands-free. Low-confidence files land in a 
 |---|---|
 | **Overview** (`/`) | Drop audio files anywhere on the page to upload and queue tagging, choose files with the picker, or search the library. |
 | **Tracks** (`/library`) | Browse, scan, organize, or re-tag a selection. Open the track inspector to edit tags, link an existing album, or protect a track from overwrite. |
-| **Library Health** (`/completions`) | Fix lyrics, covers, genres, or untagged files per track or for the current report page only. Duplicate groups can be managed, ignored, or explicitly deleted; tag-problem rows show their paths. |
+| **Library Health** (`/completions`) | Fix lyrics, covers, or genres per track, for the current page, or for all current findings. Complete one eligible missing album or all eligible albums through the configured slskd and normal ingest/Review gates. Refresh snapshot reports after external changes. Duplicate groups can be managed, ignored, or explicitly deleted; tag-problem rows show their paths. |
 | **Library Tools** (`/library/tools`) | Run folder reports and targeted helpers. **Tag and artwork helpers** includes TTML repair across all libraries. Cleanup can merge recognized twins and quarantine non-audio leftovers; it never moves or deletes audio. Pruning deletes known junk, quarantines non-audio leftovers from dead folders, and removes empty directories. Audio-bearing orphan discs stay in place. |
 | **Import** (`/import`) | Upload FLAC, MP3, WAV, M4A, or MP4 files, or queue a folder visible to the container. The watched drop folder also accepts files automatically when enabled. |
 | **Review** (`/queue?view=review`) | Confirm matches, enter tags, resolve conflicts, or prepare a MusicBrainz contribution. Verify returned metadata before applying it locally. |
 | **Activity** (`/queue`) | Filter jobs, read logs, stop supported tasks, or requeue eligible ingest jobs. |
 | **Change History** (`/changes`) | Inspect recorded changes. Reverting tags and moving a file back are separate actions. |
 | **Schedules** (`/schedule`) | Schedule scans, organize, lyric or cover fetches, cleanup, and backups. Cron uses the display timezone. Re-tagging is manual. |
-| **Settings and Help** (`/settings`, `/docs`) | Configure tagging, intake, webhooks, and backups; find task instructions in Help. |
+| **Settings and Help** (`/settings`, `/docs`) | Configure tagging, intake, webhooks, and backups; rebuild the library database index without modifying audio files; find task instructions in Help. |
 
 The sidebar stays visible on desktop; use **Menu** on narrow screens. Running
 work stays at the top as you scroll. Queue and completion popups dismiss after
@@ -127,6 +127,9 @@ library scanner exclude that downloads tree and staging's
 directories are visible through another bind mount. Other files in the drop
 folder are still watched. Only qualified staging copies enter ingest and Review,
 with the library folder and release track pinned.
+The Library Health "Complete all" action runs eligible releases one at a time;
+stopping the batch prevents later releases from starting but leaves the current
+album-completion job under its own Activity controls.
 
 ---
 

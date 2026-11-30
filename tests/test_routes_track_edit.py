@@ -210,6 +210,10 @@ def test_apply_match_writes_full_tags_and_upserts_track(client, track, monkeypat
     monkeypatch.setattr(mbq, "assemble_tags", fake_assemble_tags)
     monkeypatch.setattr("dragontag.app.tagging.writers.write_tags", fake_write_tags)
     monkeypatch.setattr("dragontag.app.ingest.pipeline._upsert_track", fake_upsert)
+    monkeypatch.setattr(
+        "dragontag.app.tagging.snapshot.capture",
+        lambda _path: {"format": "flac", "tags": {}},
+    )
 
     resp = client.post(f"/library/tracks/{tid}/apply-match", data={"pick": "rec1|rel1"})
     assert resp.status_code == 303

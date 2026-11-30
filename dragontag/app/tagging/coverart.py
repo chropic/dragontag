@@ -114,34 +114,10 @@ def _pick_and_download(images: list[dict]) -> CoverArt | None:
             )
             if r.status_code != 200:
                 continue
-            # Probe dimensions/mime via Pillow so we can store them for the
-            # ``cover.jpg`` overwrite policy. The downstream writers (and the
-            # MP4 ``covr`` atom) only understand JPEG and PNG, so anything else
-            # CAA might serve (GIF/WEBP/BMP/TIFF) is re-encoded to JPEG here —
-            # otherwise the bytes wouldn't match the declared MIME.
-            try:
-                from PIL import Image
-                with Image.open(io.BytesIO(data)) as im:
-                    w, h = im.size
-                    if w * h > _MAX_DECODE_PIXELS:
-                        # Declared pixel grid is absurd for cover art — skip
-                        # this candidate rather than risk a decode-time
-                        # decompression-bomb allocation.
-                        continue
-                    if im.format == "PNG":
-                        mime = "image/png"
-                    elif im.format in ("JPEG", "MPO"):
-                        mime = "image/jpeg"
-                    else:
-                        out = io.BytesIO()
-                        im.convert("RGB").save(out, format="JPEG", quality=90)
-                        data = out.getvalue()
-                        mime = "image/jpeg"
-            except Exception:
-                # Non-image response (unlikely but defend against it).
-                w = h = 0
-                mime = "image/jpeg"
-            return CoverArt(data=data, mime=mime, width=w, height=h)
+            # Reject non-images and oversized images, then normalize formats
+            # unsupported by the tag writers before returning the cover.
+            if cover := _probe_image(data):
+                return cover
         except (requests.RequestException, ValueError):
             # Network error or oversized response → try the next candidate URL.
             continue

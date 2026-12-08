@@ -33,6 +33,8 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
     ``ctx`` is an optional ``tasks.TaskCtx`` for job-tracked progress/log
     reporting. Returns the count of files processed.
     """
+    if ctx:
+        ctx.phase("Scanning library folder", item=folder_path.name)
     cfg = settings()
     if not folder_path.is_dir():
         raise OSError(f"Library folder is unavailable: {folder_path}")
@@ -42,8 +44,8 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
 
     count = 0
     batch: list[Path] = []
+    indexing_started = False
     if ctx:
-        ctx.log(f"Scanning {folder_path}")
         ctx.progress(0)
     for root, dirs, names in os.walk(folder_path, onerror=walk_error):
         root_path = Path(root)
@@ -73,7 +75,10 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
             batch.append(path)
             if len(batch) < _BATCH_SIZE:
                 continue
-            _flush_batch(batch, folder_id)
+            if ctx and not indexing_started:
+                ctx.phase("Indexing discovered audio metadata", item=path.name)
+                indexing_started = True
+            _flush_batch(batch, folder_id, ctx=ctx)
             count += len(batch)
             batch.clear()
             if ctx:
@@ -81,8 +86,12 @@ def scan_folder(folder_path: Path, folder_id: int, ctx=None) -> int:
             if count % 500 == 0:
                 log.info("scanner: %d files indexed in %s", count, folder_path)
     if batch:
-        _flush_batch(batch, folder_id)
+        if ctx and not indexing_started:
+            ctx.phase("Indexing discovered audio metadata", item=batch[0].name)
+        _flush_batch(batch, folder_id, ctx=ctx)
         count += len(batch)
+    if ctx:
+        ctx.phase("Pruning stale track rows", item=folder_path.name)
     removed = _prune_missing(folder_id, scanned_count=count)
     if ctx:
         ctx.progress(count, count)
@@ -135,7 +144,8 @@ def _prune_missing(folder_id: int, *, scanned_count: int) -> int:
     return removed
 
 
-def _flush_batch(paths: list[Path], folder_id: int) -> None:
+def _flush_batch(paths: list[Path], folder_id: int, ctx=None) -> None:
+    failed: list[str] = []
     with session() as s:
         for p in paths:
             # Each file gets its own SAVEPOINT so a single unreadable file rolls
@@ -147,7 +157,11 @@ def _flush_batch(paths: list[Path], folder_id: int) -> None:
                     _upsert_from_disk(s, p, folder_id)
             except Exception:
                 log.exception("scanner: failed to index %s", p)
+                failed.append(p.name)
         s.commit()
+    if ctx:
+        for name in failed:
+            ctx.log(f"Could not index {name}")
 
 
 def _upsert_from_disk(s, path: Path, folder_id: int) -> Track:

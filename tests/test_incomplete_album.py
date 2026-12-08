@@ -66,12 +66,33 @@ def test_incomplete_album_rows_written_and_replaced(folder, monkeypatch):
     fid, root = folder
     _add_track(fid, root / "A" / "01.flac", album="Half Album", artist="A",
                mb_album_id="rel-1", track_num=1, disc_num=1)
+    events = []
+
+    class Context:
+        def phase(self, message, **_kwargs):
+            events.append(("phase", message))
+
+        def progress(self, *_args, **_kwargs):
+            pass
+
+        def check_cancelled(self):
+            pass
+
+        def log(self, _line):
+            pass
+
+    def fetch_release(_release_id):
+        events.append("provider")
+        return _fake_release(3)
 
     monkeypatch.setattr(
         "dragontag.app.identify.musicbrainz.fetch_release",
-        lambda rid: _fake_release(3),
+        fetch_release,
     )
-    out = actions.find_missing_tracks(fid)
+    out = actions.find_missing_tracks(fid, Context())
+    assert events.index(("phase", "Refreshing MusicBrainz release inventories")) < events.index(
+        "provider"
+    )
     assert out["count"] == 1
 
     with session() as s:
@@ -354,6 +375,9 @@ def test_cancelled_refresh_does_not_leave_old_snapshot_current(folder, monkeypat
     actions.find_missing_tracks(fid)
 
     class Cancelled:
+        def phase(self, *_args, **_kwargs):
+            pass
+
         def progress(self, *_args, **_kwargs):
             pass
 

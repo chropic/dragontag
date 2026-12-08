@@ -112,3 +112,38 @@ def test_bulk_apply_nothing_selected_is_error_toast(client, stub_apply):
     trig = json.loads(resp.headers["HX-Trigger"])["showToast"]
     assert trig["level"] == "error"
     assert not stub_apply
+
+
+def test_review_apply_phases_precede_network_and_file_work(monkeypatch):
+    from dragontag.app.tagging import coverart
+
+    jid = _mk_review_job([])
+    events = []
+
+    def phase(message, **kwargs):
+        events.append(("phase", message, kwargs))
+
+    def assemble_tags(*, release_id, recording_id):
+        events.append(("assemble", release_id, recording_id))
+        return types.SimpleNamespace(cover_bytes=None, cover_mime=None, release_type=None)
+
+    def fetch_cover(release_id):
+        events.append(("cover", release_id))
+        return None
+
+    def commit(_s, _job, source, _tags, *, score):
+        events.append(("commit", source.name, score))
+
+    monkeypatch.setattr(mbq, "assemble_tags", assemble_tags)
+    monkeypatch.setattr(pipeline_mod, "prepare_tags", lambda *_args: None)
+    monkeypatch.setattr(pipeline_mod, "_commit_tag_path", commit)
+    monkeypatch.setattr(coverart, "fetch_for_release", fetch_cover)
+
+    step = main_mod._apply_review_match(jid, "recording-id", "release-id", "release-id")
+    step(types.SimpleNamespace(phase=phase, log=lambda _line: None))
+
+    work = [event[0] for event in events if event[0] != "phase"]
+    assert work == ["assemble", "cover", "commit"]
+    for operation in work:
+        index = next(i for i, event in enumerate(events) if event[0] == operation)
+        assert events[index - 1][0] == "phase"

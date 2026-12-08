@@ -64,13 +64,23 @@ def test_rebuild_route_requires_confirmation_and_queues_tracked_work(
         "Rebuild library index",
         {"source_path": "library:index-rebuild", "deduplicate": True},
     )]
-    rebuilt = []
+    events = []
+
+    def rebuild_library_index(*, ctx):
+        events.append(("rebuild", ctx.job_id))
+        return {"scanned": 0}
+
     monkeypatch.setattr(
         "dragontag.app.library.rebuild.rebuild_library_index",
-        lambda *, ctx: rebuilt.append(ctx.job_id) or {"scanned": 0},
+        rebuild_library_index,
     )
-    assert callbacks[0](SimpleNamespace(job_id=-1)) == {"scanned": 0}
-    assert rebuilt == [-1]
+    ctx = SimpleNamespace(
+        job_id=-1,
+        phase=lambda message, **kwargs: events.append(("phase", message, kwargs)),
+    )
+    assert callbacks[0](ctx) == {"scanned": 0}
+    assert events[0][0] == "phase"
+    assert events[1] == ("rebuild", -1)
 
 
 def test_rebuild_route_refuses_to_start_while_a_job_is_active(

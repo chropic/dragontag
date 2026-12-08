@@ -265,11 +265,39 @@ def test_rebuild_refuses_to_commit_if_a_job_started_during_inventory(library, mo
     ctx = SimpleNamespace(
         job_id=-1, check_cancelled=lambda: None, log=lambda _: None,
         progress=lambda *args, **kwargs: None,
+        phase=lambda *args, **kwargs: None,
     )
     with pytest.raises(OSError, match="Another job started"):
         rebuild.rebuild_library_index(ctx)
     with rebuild.session() as s:
         assert not s.exec(select(Track)).all()
+
+
+def test_rebuild_reports_phases_for_inventory_read_and_apply(library, monkeypatch):
+    _, root = library
+    _touch(root / "song.wav")
+    monkeypatch.setattr(rebuild, "read_existing", _tags)
+    phases = []
+    ctx = SimpleNamespace(
+        job_id=-1,
+        check_cancelled=lambda: None,
+        log=lambda _line: None,
+        progress=lambda *args, **kwargs: None,
+        phase=lambda message, *, item=None: phases.append((message, item)),
+    )
+
+    rebuild.rebuild_library_index(ctx)
+
+    assert [message for message, _item in phases] == [
+        "Loading the current library index",
+        "Validating configured library roots",
+        "Inventorying library files",
+        "Reading audio metadata",
+        "Verifying the scanned library inventory",
+        "Verifying scanned directories",
+        "Checking previously indexed paths",
+        "Applying library index updates",
+    ]
 
 
 def test_unreadable_subdirectory_fails_before_pruning(library, monkeypatch):

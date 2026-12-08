@@ -44,6 +44,24 @@ def _add_track(fid: int, path: Path, **kw) -> int:
 _TAGS = dict(title="Song", artist="Artist", album="Album", album_artist="Artist", track_num=1)
 
 
+class _Ctx:
+    def __init__(self):
+        self.phases = []
+        self.logs = []
+
+    def phase(self, message, *, item=None):
+        self.phases.append((message, item))
+
+    def progress(self, *args, **kwargs):
+        pass
+
+    def log(self, line):
+        self.logs.append(line)
+
+    def check_cancelled(self):
+        pass
+
+
 def _canonical(fid: int, tid: int, root: Path) -> Path:
     with session() as s:
         track = s.get(Track, tid)
@@ -55,10 +73,16 @@ def test_organize_moves_and_updates_path(folder):
     src = root / "loose" / "whatever.flac"
     tid = _add_track(fid, src, **_TAGS)
     dest = _canonical(fid, tid, root)
+    ctx = _Ctx()
 
-    out = organize_folder(fid)
+    out = organize_folder(fid, ctx=ctx)
 
     assert out["moved"] == 1
+    assert [message for message, _item in ctx.phases] == [
+        "Loading tracks to organize",
+        "Organizing library tracks",
+        "Removing empty source directories",
+    ]
     assert dest.exists() and not src.exists()
     with session() as s:
         assert s.get(Track, tid).path == str(dest)
@@ -78,6 +102,20 @@ def test_organize_skips_already_canonical(folder):
     assert out["skipped"] == 1
     assert out["moved"] == 0
     assert dest.exists()
+
+
+def test_organize_logs_missing_track_outcome(folder):
+    fid, root = folder
+    missing = root / "gone" / "song.flac"
+    with session() as s:
+        s.add(Track(library_folder_id=fid, path=str(missing), **_TAGS))
+        s.commit()
+    ctx = _Ctx()
+
+    result = organize_folder(fid, ctx=ctx)
+
+    assert result["errors"] == [f"missing: {missing}"]
+    assert "Skipped missing track: song.flac" in ctx.logs
 
 
 def test_organize_conflict_reported_not_overwritten(folder):

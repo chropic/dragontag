@@ -992,9 +992,51 @@ def job_log(job_id: int, request: Request, _: None = Depends(require_auth)):
     # escapes it — log lines embed MB-sourced metadata and tracebacks, which
     # must never be interpreted as markup.
     import html as _html
-    text = _html.escape(job.log or job.error or "(no log)")
+    text = _html.escape(job.log or "(no log yet)")
+    progress = ""
+    if job.progress_item or job.progress_current is not None:
+        label = _html.escape(job.progress_item or "")
+        count = (
+            f"{job.progress_current}/{job.progress_total} · "
+            if job.progress_current is not None and job.progress_total is not None
+            else f"Processed {job.progress_current} · "
+            if job.progress_current is not None
+            else ""
+        )
+        progress = (
+            f'<p class="px-2 pt-2 text-xs text-[#cfcfcf]">'
+            f'{_html.escape(count)}{label}</p>'
+        )
+    error = (
+        f'<pre class="text-xs text-[#ffb4b4] whitespace-pre-wrap p-2 m-0">'
+        f'{_html.escape(job.error)}</pre>'
+        if job.error else ""
+    )
+    status = _html.escape(job.status.value.replace("_", " "))
+    state = (
+        f'<p class="px-2 pt-2 text-xs text-[#8a8a8a]">Status: {status}</p>'
+    )
+    active = job.status in _ACTIVE_JOB_STATUSES
+    poll_attrs = ""
+    if active:
+        if request.query_params.get("source") == "activity":
+            trigger = (
+                f"every 2s [document.getElementById('log-details-{job.id}').open]"
+            )
+        else:
+            trigger = "every 2s"
+        poll_attrs = (
+            f' hx-get="/jobs/{job.id}/log'
+            f'{"?source=activity" if request.query_params.get("source") == "activity" else ""}"'
+            f' hx-trigger="{_html.escape(trigger, quote=True)}" hx-swap="outerHTML"'
+        )
     return HTMLResponse(
+        f'<div id="job-log-fragment-{job.id}"{poll_attrs} '
+        f'data-job-status="{job.status.value}">'
+        f'{state}'
+        f'{progress}'
         f'<pre class="text-xs text-[#8a8a8a] whitespace-pre-wrap p-2 m-0">{text}</pre>'
+        f'{error}</div>'
     )
 
 
@@ -1045,6 +1087,10 @@ def _apply_review_match(
             job = s.get(Job, job_id)
             if not job or job.status != JobStatus.needs_review:
                 return
+            ctx.phase(
+                "Assembling the selected MusicBrainz match",
+                item=f"job {job_id} · release {rel}",
+            )
             pinned = (job.candidates_json or {}).get("pinned") or {}
             if (
                 pinned.get("release_id") == rel
@@ -1071,6 +1117,7 @@ def _apply_review_match(
             elif cover_release_id:
                 from .tagging.coverart import fetch_for_release
                 try:
+                    ctx.phase("Fetching the selected cover art", item=f"release {cover_release_id}")
                     cover = fetch_for_release(cover_release_id)
                     if cover:
                         tags.cover_bytes = cover.data
@@ -1078,6 +1125,10 @@ def _apply_review_match(
                 except Exception:
                     pass  # fall back to the normal CAA fetch in _commit_tag_path
             from .ingest.pipeline import _commit_tag_path
+            ctx.phase(
+                "Writing tags, fetching artwork and lyrics, and moving into the library",
+                item=Path(job.source_path).name,
+            )
             _commit_tag_path(s, job, Path(job.source_path), tags, score=job.score or 1.0)
         ctx.log(f"applied job {job_id}")
     return step
@@ -1171,9 +1222,14 @@ def _apply_manual_match(job_id: int, fields: dict[str, Any]):
             job = s.get(Job, job_id)
             if not job or job.status != JobStatus.needs_review:
                 return
+            ctx.phase("Preparing manually entered tags", item=f"job {job_id}")
             tags = _manual_tags(fields)
             from .ingest.pipeline import prepare_tags, _commit_tag_path
             prepare_tags(job, tags)
+            ctx.phase(
+                "Writing tags, fetching artwork and lyrics, and moving into the library",
+                item=Path(job.source_path).name,
+            )
             _commit_tag_path(s, job, Path(job.source_path), tags, score=job.score or 1.0)
         ctx.log(f"manual-tagged job {job_id}")
     return step
@@ -1442,6 +1498,10 @@ def musicbrainz_contribution_preflight(
 
     def run(ctx):
         try:
+            ctx.phase(
+                "Checking MusicBrainz for duplicate entities",
+                item=f"{mode} contribution {contribution_id}",
+            )
             results = mbc.search_duplicates(snapshot, mode, ctx=ctx)
             with session() as s:
                 row = _get_contribution(s, contribution_id, job_id)
@@ -1696,6 +1756,10 @@ def musicbrainz_contribution_refresh(
     def run(ctx):
         try:
             ctx.check_cancelled()
+            ctx.phase(
+                f"Refreshing the submitted {mode} in MusicBrainz",
+                item=f"contribution {contribution_id}",
+            )
             preview = mbc.refresh_result(mode, snapshot, mbids)
             ctx.check_cancelled()
             with session() as s:
@@ -1774,9 +1838,14 @@ def musicbrainz_contribution_apply(
                 job = s.get(Job, job_id)
                 if not job or job.status != JobStatus.needs_review:
                     return
+                ctx.phase("Preparing verified MusicBrainz tags for local apply", item=f"job {job_id}")
                 tags = TrackTags(**tags_json)
                 from .ingest.pipeline import prepare_tags, _commit_tag_path
                 prepare_tags(job, tags)
+                ctx.phase(
+                    "Writing tags, fetching artwork and lyrics, and moving into the library",
+                    item=Path(job.source_path).name,
+                )
                 _commit_tag_path(s, job, Path(job.source_path), tags, score=1.0)
                 if job.status == JobStatus.done:
                     row.status = "applied"
@@ -2459,6 +2528,7 @@ def settings_update(
     lyrics_fetch_native: str | None = Form(None),
     lyrics_fetch_synced: str | None = Form(None),
     lyrics_fetch_unsynced: str | None = Form(None),
+    lyrics_upgrade_native: str | None = Form(None),
     lyrics_fallback_providers: list[str] = Form(default=[]),
     lyrics_skip_existing: str | None = Form(None),
     dry_run: str | None = Form(None),
@@ -2524,6 +2594,7 @@ def settings_update(
         "lyrics_fetch_native": bool(lyrics_fetch_native),
         "lyrics_fetch_synced": bool(lyrics_fetch_synced),
         "lyrics_fetch_unsynced": bool(lyrics_fetch_unsynced),
+        "lyrics_upgrade_native": bool(lyrics_upgrade_native),
         "lyrics_fallback_providers": lyrics_fallback_providers,
         "lyrics_skip_existing": bool(lyrics_skip_existing),
         "dry_run": bool(dry_run),
@@ -2648,10 +2719,14 @@ def settings_rebuild_library_index(
         return _action_response(request, "/settings", "No configured library folders to rebuild.", "error")
 
     def rebuild(ctx):
-        active, _folder_count = _library_index_rebuild_state(ctx.job_id)
+        active, folder_count = _library_index_rebuild_state(ctx.job_id)
         if active:
             raise RuntimeError("Library-index rebuild refused because another job started before it began")
         from .library.rebuild import rebuild_library_index
+        ctx.phase(
+            f"Scanning {folder_count} configured library folder(s) and rebuilding the index",
+            item=f"{folder_count} folder(s)",
+        )
         return rebuild_library_index(ctx=ctx)
 
     job_id = tasks.run_task(
@@ -3059,7 +3134,11 @@ def library_scan(
         folder_path, fid, label = Path(f.path), f.id, (f.label or f.path)
 
     from .library.scanner import scan_folder
-    job_id = tasks.run_task("scan", f"Scan {label}", lambda ctx: scan_folder(folder_path, fid, ctx=ctx))
+    def _run(ctx):
+        ctx.phase("Scanning audio files and refreshing the folder index", item=label)
+        return scan_folder(folder_path, fid, ctx=ctx)
+
+    job_id = tasks.run_task("scan", f"Scan {label}", _run)
     return _action_response(request, back, "Folder scan queued.", job_id=job_id)
 
 
@@ -3081,7 +3160,11 @@ def library_organize(
         fid, label = f.id, (f.label or f.path)
 
     from .library.organizer import organize_folder
-    job_id = tasks.run_task("organize", f"Organize {label}", lambda ctx: organize_folder(fid, ctx=ctx))
+    def _run(ctx):
+        ctx.phase("Organizing files into the canonical library layout", item=label)
+        return organize_folder(fid, ctx=ctx)
+
+    job_id = tasks.run_task("organize", f"Organize {label}", _run)
     return _action_response(request, back, "Organization queued. Files move without re-tagging.", job_id=job_id)
 
 
@@ -3130,6 +3213,15 @@ def library_bulk_retag(
         return _action_response(request, back, str(exc), "error")
 
     def _run(ctx) -> str:
+        run_mode = (
+            "preview only" if use_dry_run is True
+            else "write changes" if use_dry_run is False
+            else "configured default"
+        )
+        ctx.phase(
+            "Walking the source folder and queueing files for ingest",
+            item=f"{src} · {run_mode}",
+        )
         count = enqueue_folder(src, dry_run=use_dry_run, ctx=ctx)
         return f"{count} file(s) enqueued"
 
@@ -3177,12 +3269,17 @@ def library_retag_selected(
 
     def _run(ctx) -> str:
         if select_all_folder.strip().isdigit():
+            ctx.phase(
+                "Selecting tracks for re-tagging",
+                item=f"folder {select_all_folder}",
+            )
             stmt = select(Track.id).where(
                 Track.library_folder_id == int(select_all_folder)
             )
             with session() as s:
                 ids_to_process = s.exec(stmt).all()
         elif select_all_folder == "all":
+            ctx.phase("Selecting tracks for re-tagging", item="all indexed tracks")
             with session() as s:
                 ids_to_process = s.exec(select(Track.id)).all()
         else:
@@ -3191,7 +3288,7 @@ def library_retag_selected(
         from .library.filelock import path_lock
 
         queued = 0
-        for tid in ids_to_process:
+        for index, tid in enumerate(ids_to_process, 1):
             ctx.check_cancelled()
             with session() as s:
                 track = s.get(Track, tid)
@@ -3199,6 +3296,10 @@ def library_retag_selected(
                     continue
                 path_str = track.path
             path = Path(path_str)
+            ctx.phase(
+                f"Checking and queueing track {index}/{len(ids_to_process)} for re-tagging",
+                item=path.name,
+            )
             with path_lock(path):
                 with session() as s:
                     track = s.get(Track, tid)
@@ -3703,10 +3804,14 @@ def library_track_fetch_lyrics(
     )
     from .library.actions import fetch_lyrics_for_track
 
+    def _run(ctx):
+        ctx.phase("Fetching and embedding lyrics", item=filename)
+        return fetch_lyrics_for_track(track_id, ctx=ctx)
+
     job_id = tasks.run_task(
         "fetch_lyrics",
         f"Fetch lyrics ({filename})",
-        lambda ctx: fetch_lyrics_for_track(track_id, ctx=ctx),
+        _run,
     )
     return _toast_response(
         back,
@@ -3723,8 +3828,12 @@ def library_fetch_lyrics(
 ):
     """Fetch and embed lyrics for all tracks in a folder without re-tagging."""
     from .library.actions import fetch_lyrics_for_folder
-    job_id = tasks.run_task("fetch_lyrics", f"Fetch lyrics (folder {folder_id})",
-                            lambda ctx: fetch_lyrics_for_folder(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Fetching and embedding lyrics for eligible tracks", item=f"folder {folder_id}")
+        return fetch_lyrics_for_folder(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("fetch_lyrics", f"Fetch lyrics (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "Lyrics fetch queued.", job_id=job_id)
 
 
@@ -3749,10 +3858,14 @@ async def library_actions_run(
 
     queued_ids = []
     for key, (label, _description, fn) in selected:
+        def _run(ctx, action=fn, operation=label):
+            ctx.phase(f"{operation} for library folder {folder_id}", item=f"folder {folder_id}")
+            return action(folder_id, ctx=ctx)
+
         queued_ids.append(tasks.run_task(
             key,
             f"{label} (folder {folder_id})",
-            lambda ctx, action=fn: action(folder_id, ctx=ctx),
+            _run,
         ))
     count = len(selected)
     return _action_response(
@@ -3770,8 +3883,12 @@ def library_tag_advisories(
 ):
     """Re-evaluate advisory rating from existing embedded lyrics."""
     from .library.actions import tag_advisories_for_folder
-    job_id = tasks.run_task("tag_advisories", f"Tag advisories (folder {folder_id})",
-                            lambda ctx: tag_advisories_for_folder(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Re-evaluating advisory ratings from embedded lyrics", item=f"folder {folder_id}")
+        return tag_advisories_for_folder(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("tag_advisories", f"Tag advisories (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "Advisory tagging queued.", job_id=job_id)
 
 
@@ -3786,8 +3903,12 @@ def library_fix_genres(
 ):
     """Backfill missing genres from MusicBrainz for tracks that have none."""
     from .library.actions import fix_genres_for_folder
-    job_id = tasks.run_task("fix_genres", f"Fix genres (folder {folder_id})",
-                            lambda ctx: fix_genres_for_folder(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Fetching MusicBrainz genres for tracks with no genre", item=f"folder {folder_id}")
+        return fix_genres_for_folder(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("fix_genres", f"Fix genres (folder {folder_id})", _run)
     back = f"/completions?{urlencode({'section': section if section in _COMPLETIONS_SECTIONS else 'genres', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
     return _action_response(request, back, "Genre backfill queued.", job_id=job_id)
 
@@ -3803,8 +3924,12 @@ def library_fetch_covers(
 ):
     """Fetch and embed cover art for tracks that have MB IDs."""
     from .library.actions import fetch_covers_for_folder
-    job_id = tasks.run_task("fetch_covers", f"Fetch covers (folder {folder_id})",
-                            lambda ctx: fetch_covers_for_folder(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Fetching and embedding cover art for eligible tracks", item=f"folder {folder_id}")
+        return fetch_covers_for_folder(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("fetch_covers", f"Fetch covers (folder {folder_id})", _run)
     back = f"/completions?{urlencode({'section': section if section in _COMPLETIONS_SECTIONS else 'covers', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
     return _action_response(request, back, "Cover-art fetch queued.", job_id=job_id)
 
@@ -3812,24 +3937,36 @@ def library_fetch_covers(
 @app.post("/library/extract-covers")
 def library_extract_covers(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import extract_embedded_covers
-    job_id = tasks.run_task("extract_covers", f"Extract embedded covers (folder {folder_id})",
-                            lambda ctx: extract_embedded_covers(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Extracting embedded cover art into album folders", item=f"folder {folder_id}")
+        return extract_embedded_covers(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("extract_covers", f"Extract embedded covers (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "Embedded-cover extraction queued.", job_id=job_id)
 
 
 @app.post("/library/replaygain")
 def library_replaygain(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import recompute_replaygain
-    job_id = tasks.run_task("replaygain", f"Recompute ReplayGain (folder {folder_id})",
-                            lambda ctx: recompute_replaygain(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Analyzing audio and writing ReplayGain tags", item=f"folder {folder_id}")
+        return recompute_replaygain(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("replaygain", f"Recompute ReplayGain (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "ReplayGain queued (requires rsgain or loudgain).", job_id=job_id)
 
 
 @app.post("/library/verify-integrity")
 def library_verify_integrity(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import verify_integrity
-    job_id = tasks.run_task("verify_integrity", f"Verify integrity (folder {folder_id})",
-                            lambda ctx: verify_integrity(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Reading audio files to verify integrity", item=f"folder {folder_id}")
+        return verify_integrity(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("verify_integrity", f"Verify integrity (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "File-integrity check queued.", job_id=job_id)
 
 
@@ -3839,8 +3976,12 @@ def library_find_missing_tracks(
     page: int = Form(1), page_size: int = Form(50),
 ):
     from .library.actions import find_missing_tracks
-    job_id = tasks.run_task("find_missing_tracks", f"Find missing tracks (folder {folder_id})",
-                            lambda ctx: find_missing_tracks(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Comparing local albums with MusicBrainz tracklists", item=f"folder {folder_id}")
+        return find_missing_tracks(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("find_missing_tracks", f"Find missing tracks (folder {folder_id})", _run)
     back = f"/completions?{urlencode({'section': 'missing-tracks', 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
     return _action_response(request, back, "Incomplete-album comparison queued.", job_id=job_id)
 
@@ -3895,8 +4036,12 @@ def library_complete_album(
 @app.post("/library/find-duplicates")
 def library_find_duplicates(request: Request, _: None = Depends(require_auth), folder_id: int = Form(...)):
     from .library.actions import find_duplicates
-    job_id = tasks.run_task("find_duplicates", f"Find duplicates (folder {folder_id})",
-                            lambda ctx: find_duplicates(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Comparing indexed tracks to find duplicate groups", item=f"folder {folder_id}")
+        return find_duplicates(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("find_duplicates", f"Find duplicates (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "Duplicate report queued; no files are changed.", job_id=job_id)
 
 
@@ -3905,8 +4050,12 @@ def library_prune(request: Request, _: None = Depends(require_auth), folder_id: 
     if msg := _batch_guard():
         return _action_response(request, _library_tools_url(folder_id), msg, "error")
     from .library.actions import prune_library
-    job_id = tasks.run_task("prune", f"Prune junk & empty folders (folder {folder_id})",
-                            lambda ctx: prune_library(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Removing known junk files and empty directories", item=f"folder {folder_id}")
+        return prune_library(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("prune", f"Prune junk & empty folders (folder {folder_id})", _run)
     return _action_response(
         request, _library_tools_url(folder_id),
         "Prune queued: known junk will be deleted, dead-folder leftovers quarantined, "
@@ -3929,8 +4078,16 @@ def library_cleanup(
     if do_apply and (msg := _batch_guard()):
         return _action_response(request, _library_tools_url(folder_id), msg, "error")
     mode = "apply" if do_apply else "report"
-    job_id = tasks.run_task("cleanup", f"Library cleanup [{mode}] (folder {folder_id})",
-                            lambda ctx: cleanup_library(folder_id, ctx=ctx, apply=do_apply))
+
+    def _run(ctx):
+        phase = (
+            "Merging eligible folders and quarantining leftovers"
+            if do_apply else "Building the non-mutating library cleanup report"
+        )
+        ctx.phase(phase, item=f"folder {folder_id}")
+        return cleanup_library(folder_id, ctx=ctx, apply=do_apply)
+
+    job_id = tasks.run_task("cleanup", f"Library cleanup [{mode}] (folder {folder_id})", _run)
     return _action_response(
         request, _library_tools_url(folder_id),
         "Cleanup queued: eligible folders may be merged and leftovers quarantined; no audio is deleted."
@@ -3946,8 +4103,12 @@ def library_scan_health(
 ):
     """Refresh the Completions page's covers/genres snapshot (read-only)."""
     from .library.actions import scan_health
-    job_id = tasks.run_task("health_scan", f"Health scan (folder {folder_id})",
-                            lambda ctx: scan_health(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Scanning tracks for cover and genre findings", item=f"folder {folder_id}")
+        return scan_health(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("health_scan", f"Health scan (folder {folder_id})", _run)
     section = section if section in {"covers", "genres"} else "covers"
     back = f"/completions?{urlencode({'section': section, 'page': max(1, page), 'page_size': page_size if page_size in _LIBRARY_PAGE_SIZES else 50})}"
     return _action_response(request, back, f"Cover/genre snapshot refresh queued for folder {folder_id}.", job_id=job_id)
@@ -3958,8 +4119,12 @@ def library_validate_tags(
     request: Request, _: None = Depends(require_auth), folder_id: int = Form(...),
 ):
     from .library.actions import validate_tags
-    job_id = tasks.run_task("validate_tags", f"Validate tags (folder {folder_id})",
-                            lambda ctx: validate_tags(folder_id, ctx=ctx))
+
+    def _run(ctx):
+        ctx.phase("Reading tags and validating indexed tracks", item=f"folder {folder_id}")
+        return validate_tags(folder_id, ctx=ctx)
+
+    job_id = tasks.run_task("validate_tags", f"Validate tags (folder {folder_id})", _run)
     return _action_response(request, _library_tools_url(folder_id), "Tag validation queued; report only.", job_id=job_id)
 
 
@@ -4288,6 +4453,10 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
         outcomes: dict[str, int] = {}
         for i, track_id in enumerate(track_ids, 1):
             ctx.check_cancelled()
+            ctx.phase(
+                f"Fetching lyrics for track {i}/{len(track_ids)}",
+                item=f"track {track_id}",
+            )
             try:
                 outcome = actions.fetch_lyrics_for_track(
                     track_id, ctx=ctx, only_missing=True,
@@ -4318,6 +4487,10 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                     continue
                 path_str = track.path
             path = Path(path_str)
+            ctx.phase(
+                f"Queueing untagged track {i}/{len(track_ids)} for re-tagging",
+                item=path.name,
+            )
             with path_lock(path):
                 with session() as s:
                     track = s.get(Track, track_id)
@@ -4351,6 +4524,10 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                 path_str = track.path
                 mb_album_id, mb_rg_id = track.mb_album_id, track.mb_release_group_id
             path = Path(path_str)
+            ctx.phase(
+                f"Checking and fetching cover art for track {i}/{len(track_ids)}",
+                item=path.name,
+            )
             try:
                 with path_lock(path):
                     blocked = actions._track_mutation_blocked(track_id, path)
@@ -4379,6 +4556,7 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                     else:
                         ctx.log(f"Cover not found for {path}: MusicBrainz has no usable front-cover image.")
                     continue
+                ctx.phase(f"Embedding fetched cover art for track {i}/{len(track_ids)}", item=path.name)
                 with path_lock(path):
                     blocked = actions._track_mutation_blocked(track_id, path)
                     if blocked:
@@ -4433,6 +4611,10 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
             path_str = track.path
             mb_track_id, mb_rg_id = track.mb_track_id, track.mb_release_group_id
         path = Path(path_str)
+        ctx.phase(
+            f"Checking and fetching genres for track {i}/{len(track_ids)}",
+            item=path.name,
+        )
         try:
             with path_lock(path):
                 blocked = actions._track_mutation_blocked(track_id, path)
@@ -4449,6 +4631,7 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
             genres: list[str] = []
             if mb_track_id:
                 try:
+                    ctx.phase(f"Fetching recording genres for track {i}/{len(track_ids)}", item=path.name)
                     rec = mbq.fetch_recording(mb_track_id)
                     genres = mbq.derive_genres(rec.get("tag-list") or [])
                 except Exception as exc:
@@ -4456,6 +4639,7 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                     ctx.log(f"Recording genre lookup failed for {path}: {exc}")
             if not genres and mb_rg_id:
                 try:
+                    ctx.phase(f"Fetching release-group genres for track {i}/{len(track_ids)}", item=path.name)
                     rg = mbq.fetch_release_group(mb_rg_id)
                     genres = mbq.derive_genres(rg.get("tag-list") or [])
                 except Exception as exc:
@@ -4472,6 +4656,7 @@ def _run_completions_fix(issue: str, track_ids: tuple[int, ...], ctx) -> dict:
                         _resolve_health_findings("missing_genre", track_id)
                         ctx.log(f"Genre skipped for {path}: a genre appeared while fetching.")
                         continue
+                    ctx.phase(f"Writing fetched genres for track {i}/{len(track_ids)}", item=path.name)
                     write_genre(path, genres)
                     _resolve_health_findings("missing_genre", track_id)
                 filled += 1
@@ -4628,6 +4813,10 @@ def _run_complete_all(album_refs: tuple[tuple[int, int, str, str], ...], ctx) ->
             ctx.progress(index, len(album_refs), item=title or release_id)
             continue
         try:
+            ctx.phase(
+                f"Queueing album completion {index}/{len(album_refs)}",
+                item=title or release_id,
+            )
             child_id = album_completion.queue(folder_id, release_id, title)
         except Exception as exc:
             failed += 1
@@ -4636,6 +4825,10 @@ def _run_complete_all(album_refs: tuple[tuple[int, int, str, str], ...], ctx) ->
             continue
 
         ctx.log(f"Queued album completion for {title or release_id} (job {child_id}).")
+        ctx.phase(
+            f"Waiting for album completion {index}/{len(album_refs)}",
+            item=title or release_id,
+        )
         while True:
             # A deduplicated child can predate the batch and has its own Stop control.
             ctx.check_cancelled()
@@ -4805,10 +4998,15 @@ def library_duplicate_delete(
 
     from .library.duplicate_management import delete_duplicate_track
     path = track.path
+
+    def _run(ctx):
+        ctx.phase("Permanently deleting the confirmed duplicate audio file", item=Path(path).name)
+        return delete_duplicate_track(track_id, expected_path=path, ctx=ctx)
+
     job_id = tasks.run_task(
         "duplicate_delete",
         f"Permanently delete duplicate {Path(path).name}",
-        lambda ctx: delete_duplicate_track(track_id, expected_path=path, ctx=ctx),
+        _run,
     )
     with session() as s:
         job = s.get(Job, job_id)

@@ -5,6 +5,12 @@ from dragontag.app.models import ScheduledTask
 
 
 class _Ctx:
+    def __init__(self):
+        self.phases = []
+
+    def phase(self, message, *, item=None):
+        self.phases.append((message, item))
+
     def log(self, *a, **k):
         pass
 
@@ -99,6 +105,32 @@ def test_repair_ttml_dispatch_uses_the_library_action_job_kind(monkeypatch):
     assert captured["kind"] == "repair_ttml"
     assert captured["name"] == scheduler.TASK_TYPES["repair_ttml"]
     assert isinstance(captured["ctx"], _Ctx)
+
+
+def test_scheduled_backup_passes_its_task_context(monkeypatch, tmp_path):
+    from dragontag.app import backup
+
+    captured = {}
+    ctx = _Ctx()
+
+    def fake_backup(*, ctx):
+        captured["ctx"] = ctx
+        return tmp_path / "backup.tar.gz"
+
+    def fake_run_task(kind, name, fn):
+        captured.update(kind=kind, name=name)
+        fn(ctx)
+        return 1
+
+    monkeypatch.setattr(backup, "create_backup", fake_backup)
+    monkeypatch.setattr(scheduler.tasks, "run_task", fake_run_task)
+    task = ScheduledTask(name="nightly", cron="0 0 * * *", task_type="backup")
+
+    scheduler.run_task_by_type(task)
+
+    assert captured["ctx"] is ctx
+    assert captured["kind"] == "backup"
+    assert ctx.phases == [("Starting scheduled backup", None)]
 
 
 def test_unsupported_enabled_schedules_are_disabled_not_deleted():

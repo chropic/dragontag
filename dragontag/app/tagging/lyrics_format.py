@@ -320,6 +320,90 @@ def ttml_timing_level(ttml: str | None) -> str | None:
     return "line" if has_line_timing else None
 
 
+def ttml_has_valid_native_timing(ttml: str | None) -> bool:
+    """True only when every non-empty paragraph has valid timed spans."""
+    if not ttml:
+        return False
+    try:
+        root = ET.fromstring(ttml)
+    except (ET.ParseError, ValueError):
+        return False
+    if root.tag != f"{{{_TTML_NS}}}tt":
+        return False
+
+    paragraphs = [
+        node for node in root.iter()
+        if node.tag.rsplit("}", 1)[-1] == "p"
+        and "".join(node.itertext()).strip()
+    ]
+    if not paragraphs:
+        return False
+    found_span = False
+    for paragraph in paragraphs:
+        spans = [
+            node for node in paragraph.iter()
+            if node is not paragraph and node.tag.rsplit("}", 1)[-1] == "span"
+        ]
+        if not spans:
+            return False
+        for span in spans:
+            if any(
+                child.tag.rsplit("}", 1)[-1] == "span"
+                for child in span.iter()
+                if child is not span
+            ):
+                return False
+            try:
+                start = _parse_ttml_time(span.attrib.get("begin"))
+                end = _parse_ttml_time(span.attrib.get("end"))
+            except (ValueError, OverflowError):
+                return False
+            if (
+                start is None
+                or end is None
+                or end <= start
+                or not "".join(span.itertext()).strip()
+            ):
+                return False
+            found_span = True
+    return found_span
+
+
+def ttml_has_valid_line_timing(ttml: str | None) -> bool:
+    """True only for complete, paragraph-timed TTML with no timed spans."""
+    if not ttml:
+        return False
+    try:
+        root = ET.fromstring(ttml)
+    except (ET.ParseError, ValueError):
+        return False
+    if root.tag != f"{{{_TTML_NS}}}tt":
+        return False
+    if any(
+        node.tag.rsplit("}", 1)[-1] == "span"
+        and ("begin" in node.attrib or "end" in node.attrib)
+        for node in root.iter()
+    ):
+        return False
+
+    paragraphs = [
+        node for node in root.iter()
+        if node.tag.rsplit("}", 1)[-1] == "p"
+        and "".join(node.itertext()).strip()
+    ]
+    if not paragraphs:
+        return False
+    for paragraph in paragraphs:
+        try:
+            start = _parse_ttml_time(paragraph.attrib.get("begin"))
+            end = _parse_ttml_time(paragraph.attrib.get("end"))
+        except (ValueError, OverflowError):
+            return False
+        if start is None or end is None or end <= start:
+            return False
+    return True
+
+
 def timed_lines_to_ttml(lines: list[dict[str, Any]], *, word_timing: bool) -> str | None:
     """Render LiriQo timed lines into TTML without changing upstream timing."""
     rendered: list[str] = []

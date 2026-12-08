@@ -4,7 +4,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from dragontag.app.config import settings, store
+from dragontag.app.config import UserSettings, settings, store
 from dragontag.app.main import app, require_auth
 
 
@@ -49,6 +49,7 @@ def test_lyrics_controls_save_and_unchecked_boxes_clear(client, monkeypatch):
                 "lyrics_fetch_native": "on",
                 "lyrics_fetch_synced": "on",
                 "lyrics_skip_existing": "on",
+                "lyrics_upgrade_native": "on",
                 "lyrics_fallback_providers": ["lrclib", "kuwo"],
             },
         )
@@ -59,6 +60,7 @@ def test_lyrics_controls_save_and_unchecked_boxes_clear(client, monkeypatch):
         assert settings().lyrics_fetch_unsynced is False
         assert settings().lyrics_fallback_providers == ["lrclib", "kuwo"]
         assert settings().lyrics_skip_existing is True
+        assert settings().lyrics_upgrade_native is True
 
         resp = client.post("/settings", data=_base_form())
         assert resp.status_code == 303
@@ -68,11 +70,13 @@ def test_lyrics_controls_save_and_unchecked_boxes_clear(client, monkeypatch):
         assert settings().lyrics_fetch_unsynced is False
         assert settings().lyrics_fallback_providers == []
         assert settings().lyrics_skip_existing is False
+        assert settings().lyrics_upgrade_native is False
     finally:
         store().update(before)
 
 
 def test_settings_page_has_all_controls_and_section_index(client):
+    assert UserSettings().lyrics_upgrade_native is False
     response = client.get("/settings")
     assert response.status_code == 200
     html = response.text
@@ -92,6 +96,7 @@ def test_settings_page_has_all_controls_and_section_index(client):
         "watcher_ignore_patterns_raw", "dry_run", "lyrics_enabled",
         "lyrics_fetch_native", "lyrics_fetch_synced", "lyrics_fetch_unsynced",
         "lyrics_fallback_providers", "lyrics_skip_existing",
+        "lyrics_upgrade_native",
         "cover_allow_release_group_fallback", "cover_min_overwrite_pixels",
         "format_title_case", "format_fix_qualifiers", "format_grammar_correct",
         "format_grammar_fix_allcaps", "format_grammar_fix_contractions",

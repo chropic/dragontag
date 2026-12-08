@@ -471,6 +471,9 @@ def test_cancellation_keeps_completed_repairs_and_rerun_is_safe(
     _settings(monkeypatch)
 
     class CancellingContext:
+        def phase(self, *_args, **_kwargs):
+            pass
+
         def check_cancelled(self):
             if state["mutated"]:
                 raise TaskCancelled()

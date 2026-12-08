@@ -19,10 +19,15 @@ def enqueue_folder(source_path: Path, *, dry_run: bool | None = None, ctx=None) 
     election sees every sibling without building a global file list. Protected
     tracks are skipped under their path lock before a job is created.
     """
+    if ctx:
+        ctx.phase("Validating bulk re-tag source", item=source_path.name)
     if not source_path.is_dir():
         raise ValueError(f"Not a directory: {source_path}")
     cfg = settings()
     count = 0
+    queueing_started = False
+    if ctx:
+        ctx.phase("Discovering audio files", item=source_path.name)
     for root, dirs, names in os.walk(source_path):
         dirs.sort()
         names.sort()
@@ -39,6 +44,9 @@ def enqueue_folder(source_path: Path, *, dry_run: bool | None = None, ctx=None) 
         if not paths:
             continue
         group_key = str(Path(root).resolve()) if len(paths) >= 2 else None
+        if ctx and not queueing_started:
+            ctx.phase("Queuing discovered audio files")
+            queueing_started = True
         ids = enqueue_directory(paths, dry_run=dry_run, group_key=group_key, ctx=ctx)
         for job_id in ids:
             submit(job_id)

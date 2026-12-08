@@ -4,6 +4,7 @@
 
 ## WIP - release readiness (2026-08-09)
 
+- Fetch Lyrics can optionally upgrade existing plaintext or line-synced embedded lyrics to verified native timing while preserving existing or ambiguous timing; Fetch all remains unchanged. Activity now streams persisted task phases and operation-specific progress while work is running.
 - Incomplete-album health now compares exact MusicBrainz release slots with indexed disc/track positions, retains release-track IDs and full slot evidence, and preserves stale snapshots when a mount or lookup is unavailable. Legacy snapshots remain display-only until refreshed.
 - Added disabled-by-default album completion through the pinned slskd 0.26.2 API. Only unique title/artist/album/duration/quality-qualified files are copied from the read-only downloads mount into staging and sent through exact-slot ingest and Review gates.
 - Use milliseconds for the slskd search timeout so peers have time to respond.

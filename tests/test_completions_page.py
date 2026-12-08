@@ -594,6 +594,7 @@ def test_untagged_worker_rechecks_issue_and_protection(folder, monkeypatch):
     monkeypatch.setattr(main_mod.pipeline, "submit", submitted.append)
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=lambda _line: None,
     )
@@ -640,6 +641,7 @@ def test_cover_fix_mutates_only_selected_tracks_cover_art(folder, monkeypatch):
     )
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=lambda _line: None,
     )
@@ -678,6 +680,7 @@ def test_genre_fix_only_writes_genre_for_selected_tracks(folder, monkeypatch):
     )
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=lambda _line: None,
     )
@@ -710,6 +713,7 @@ def test_completions_genre_fix_logs_lookup_failures(folder, monkeypatch):
     logs = []
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=logs.append,
     )
@@ -729,12 +733,34 @@ def test_health_lyrics_fix_does_not_swallow_task_cancellation(monkeypatch):
     monkeypatch.setattr(actions, "fetch_lyrics_for_track", cancelled)
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=lambda _line: None,
     )
 
     with pytest.raises(main_mod.tasks.TaskCancelled):
         main_mod._run_completions_fix("no-lyrics", (123,), ctx)
+
+
+def test_health_lyrics_phase_precedes_missing_only_fetch(monkeypatch):
+    events = []
+
+    def fetch(track_id, *, ctx, only_missing=False):
+        events.append(("fetch", track_id, only_missing))
+        return "already_present"
+
+    monkeypatch.setattr(actions, "fetch_lyrics_for_track", fetch)
+    ctx = SimpleNamespace(
+        check_cancelled=lambda: None,
+        phase=lambda message, **kwargs: events.append(("phase", message, kwargs)),
+        progress=lambda *_args, **_kwargs: None,
+        log=lambda _line: None,
+    )
+
+    main_mod._run_completions_fix("no-lyrics", (123,), ctx)
+
+    assert events[0][0] == "phase"
+    assert events[1] == ("fetch", 123, True)
 
 
 def test_actions_keep_their_old_output_shapes(folder):

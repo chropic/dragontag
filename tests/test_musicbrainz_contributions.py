@@ -75,6 +75,32 @@ def test_release_and_standalone_validation_and_seed_builders():
     assert standalone_payload["edit-recording.name"] == ["Track"]
 
 
+def test_duplicate_preflight_logs_each_musicbrainz_entity_phase(monkeypatch):
+    snapshot = mbc.validate_release_draft(release_draft())
+    phases = []
+    progress = []
+    ctx = types.SimpleNamespace(
+        check_cancelled=lambda: None,
+        phase=lambda message, *, item=None: phases.append((message, item)),
+        progress=lambda *args, **kwargs: progress.append((args, kwargs)),
+    )
+    monkeypatch.setattr(mbc.lookup, "_ensure_configured", lambda: None)
+    monkeypatch.setattr(mbc, "_search", lambda *_args, **_kwargs: [])
+
+    results = mbc.search_duplicates(snapshot, "release", ctx=ctx)
+
+    assert [message for message, _item in phases] == [
+        "Checking MusicBrainz artist duplicates",
+        "Checking MusicBrainz recording duplicates",
+        "Checking MusicBrainz release duplicates",
+        "Checking MusicBrainz release-group duplicates",
+        "Checking MusicBrainz label duplicates",
+    ]
+    assert len(progress) == 7
+    assert len(results["artists"]) == 2
+    assert len(results["recordings"]) == 2
+
+
 def test_contribution_page_is_reason_gated_and_renders_both_modes(client):
     jid = job_id()
     response = client.get(
@@ -223,7 +249,13 @@ def test_reusing_existing_release_skips_creation_handoff(client):
 def test_preflight_is_tracked_and_network_free_when_mocked(client, monkeypatch):
     jid = job_id()
     captured = {}
-    monkeypatch.setattr(mbc, "search_duplicates", lambda snapshot, mode, ctx=None: {"artists": {}})
+    events = []
+
+    def search_duplicates(snapshot, mode, ctx=None):
+        events.append(("search", mode))
+        return {"artists": {}}
+
+    monkeypatch.setattr(mbc, "search_duplicates", search_duplicates)
     def run_task(kind, name, fn):
         captured.update(kind=kind, fn=fn)
         return 4242
@@ -234,9 +266,13 @@ def test_preflight_is_tracked_and_network_free_when_mocked(client, monkeypatch):
     assert response.status_code == 303
     assert captured["kind"] == "mb_preflight"
     ctx = types.SimpleNamespace(
-        check_cancelled=lambda: None, progress=lambda *args, **kwargs: None
+        check_cancelled=lambda: None,
+        phase=lambda message, **kwargs: events.append(("phase", message, kwargs)),
+        progress=lambda *args, **kwargs: None,
     )
     captured["fn"](ctx)
+    assert events[0][0] == "phase"
+    assert events[1] == ("search", "release")
     with session() as s:
         rows = s.exec(select(MusicBrainzContribution).where(
             MusicBrainzContribution.job_id == jid
@@ -263,31 +299,45 @@ def test_refresh_preview_then_confirmed_apply(client, monkeypatch):
         "dragontag.app.main.tasks.run_task",
         lambda kind, name, fn: (queued.append(fn) or (5000 + len(queued))),
     )
+    events = []
     tags = TrackTags(
         title="Verified Track", artist_display="Verified Artist", artists=["Verified Artist"],
         album="Verified Release", album_artist_display="Verified Artist",
         album_artists=["Verified Artist"], release_type="Album",
         mb_track_id=recording_id, mb_album_id=release_id,
     )
-    monkeypatch.setattr(mbc, "refresh_result", lambda mode, snapshot, mbids: {
-        "state": "verified", "recording_id": recording_id, "release_id": release_id,
-        "title": tags.title, "artist": tags.artist_display, "album": tags.album,
-        "tags": {key: value for key, value in tags.__dict__.items() if key != "cover_bytes"},
-    })
+    def refresh_result(mode, snapshot, mbids):
+        events.append(("refresh", mode))
+        return {
+            "state": "verified", "recording_id": recording_id, "release_id": release_id,
+            "title": tags.title, "artist": tags.artist_display, "album": tags.album,
+            "tags": {key: value for key, value in tags.__dict__.items() if key != "cover_bytes"},
+        }
+
+    monkeypatch.setattr(mbc, "refresh_result", refresh_result)
     response = client.post(f"/review/{jid}/contribution/{cid}/refresh")
     assert response.status_code == 303
-    ctx = types.SimpleNamespace(check_cancelled=lambda: None, log=lambda *args: None)
+    ctx = types.SimpleNamespace(
+        check_cancelled=lambda: None,
+        phase=lambda message, **kwargs: events.append(("phase", message, kwargs)),
+        log=lambda *args: None,
+    )
     queued.pop(0)(ctx)
+    assert events[0][0] == "phase"
+    assert events[1] == ("refresh", "release")
     with session() as s:
         assert s.get(MusicBrainzContribution, cid).status == "verified"
 
     def fake_commit(s, job, src, tags, *, score):
+        events.append(("commit", src.name))
         job.status = JobStatus.done
         s.add(job); s.commit()
     monkeypatch.setattr("dragontag.app.ingest.pipeline._commit_tag_path", fake_commit)
     response = client.post(f"/review/{jid}/contribution/{cid}/apply")
     assert response.status_code == 303
     queued.pop(0)(ctx)
+    commit_index = next(i for i, event in enumerate(events) if event[0] == "commit")
+    assert events[commit_index - 1][0] == "phase"
     with session() as s:
         assert s.get(Job, jid).status == JobStatus.done
         row = s.get(MusicBrainzContribution, cid)
@@ -311,7 +361,11 @@ def test_failed_refresh_never_resolves_or_mutates_job(client, monkeypatch):
     )
     monkeypatch.setattr(mbc, "refresh_result", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("offline")))
     assert client.post(f"/review/{jid}/contribution/{cid}/refresh").status_code == 303
-    ctx = types.SimpleNamespace(check_cancelled=lambda: None, log=lambda *args: None)
+    ctx = types.SimpleNamespace(
+        check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
+        log=lambda *args: None,
+    )
     with pytest.raises(RuntimeError, match="offline"):
         queued[0](ctx)
     with session() as s:

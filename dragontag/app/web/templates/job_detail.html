@@ -44,7 +44,13 @@
 
   <section class="dt-panel px-4 py-4" aria-labelledby="job-log-heading">
     <h2 id="job-log-heading" class="dt-label">log</h2>
-    <pre class="mt-3 whitespace-pre-wrap break-words text-xs text-[#cfcfcf]">{{ job.log }}</pre>
+    <p class="mt-2 text-xs text-[#8a8a8a]">Refreshes automatically while this job is active.</p>
+    <div id="job-log-cell-{{ job.id }}" role="region" aria-label="Job {{ job.id }} log" aria-live="off">
+      <div id="job-log-fragment-{{ job.id }}" class="mt-3"
+           hx-get="/jobs/{{ job.id }}/log" hx-trigger="load" hx-swap="outerHTML">
+        <pre class="whitespace-pre-wrap break-words text-xs text-[#cfcfcf]">{{ job.log or job.error or "(no log)" }}</pre>
+      </div>
+    </div>
   </section>
 
   {% if job.chosen_tags_json %}

@@ -342,23 +342,36 @@ def search_duplicates(snapshot: dict[str, Any], mode: str, ctx=None) -> dict[str
 
     total = len(set(artist_names)) + len(set(recording_titles)) + bool(release_title) + bool(rg_title) + len(set(label_names))
     current = 0
-    for name in dict.fromkeys(artist_names):
+    unique_artists = dict.fromkeys(artist_names)
+    if unique_artists and ctx:
+        ctx.phase("Checking MusicBrainz artist duplicates")
+    for name in unique_artists:
         check(); current += 1
         if ctx: ctx.progress(current, total, f'artist "{name}"')
         result["artists"][name] = _search(mb.search_artists, query=f'artist:"{lookup._escape(name)}"', key="artist-list")
-    for title in dict.fromkeys(recording_titles):
+    unique_recordings = dict.fromkeys(recording_titles)
+    if unique_recordings and ctx:
+        ctx.phase("Checking MusicBrainz recording duplicates")
+    for title in unique_recordings:
         check(); current += 1
         if ctx: ctx.progress(current, total, f'recording "{title}"')
         result["recordings"][title] = _search(mb.search_recordings, query=f'recording:"{lookup._escape(title)}"', key="recording-list")
     if release_title:
+        if ctx:
+            ctx.phase("Checking MusicBrainz release duplicates")
         check(); current += 1
         if ctx: ctx.progress(current, total, f'release "{release_title}"')
         result["releases"][release_title] = _search(mb.search_releases, query=f'release:"{lookup._escape(release_title)}"', key="release-list")
     if rg_title:
+        if ctx:
+            ctx.phase("Checking MusicBrainz release-group duplicates")
         check(); current += 1
         if ctx: ctx.progress(current, total, f'release group "{rg_title}"')
         result["release_groups"][rg_title] = _search(mb.search_release_groups, query=f'releasegroup:"{lookup._escape(rg_title)}"', key="release-group-list")
-    for name in dict.fromkeys(label_names):
+    unique_labels = dict.fromkeys(label_names)
+    if unique_labels and ctx:
+        ctx.phase("Checking MusicBrainz label duplicates")
+    for name in unique_labels:
         check(); current += 1
         if ctx: ctx.progress(current, total, f'label "{name}"')
         result["labels"][name] = _search(mb.search_labels, query=f'label:"{lookup._escape(name)}"', key="label-list")

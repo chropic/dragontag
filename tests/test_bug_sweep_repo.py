@@ -212,6 +212,9 @@ def test_retag_selected_requeues_needs_review_track(client, tmp_path, monkeypatc
         def check_cancelled(self):
             pass
 
+        def phase(self, *args, **kwargs):
+            pass
+
         def progress(self, *args, **kwargs):
             pass
 
@@ -323,9 +326,38 @@ def test_queue_can_expand_ttml_repair_log(client):
     queue = client.get("/queue?page_size=250")
     assert queue.status_code == 200
     assert f'aria-controls="log-cell-{job_id}"' in queue.text
-    assert f'hx-get="/jobs/{job_id}/log" hx-target="#log-cell-{job_id}"' in queue.text
+    assert f'hx-get="/jobs/{job_id}/log?source=activity" hx-target="#log-cell-{job_id}"' in queue.text
+    assert 'hx-trigger="click once">Log</summary>' in queue.text
+    assert f'<details id="log-details-{job_id}"' in queue.text
     assert f'id="log-cell-{job_id}"' in queue.text
+    assert f'href="/jobs/{job_id}">Open job details and log</a>' in queue.text
     assert "TTML repair finished" in client.get(f"/jobs/{job_id}/log").text
+
+
+def test_job_detail_keeps_a_log_fallback_and_loads_fresh_snapshot(client):
+    with session() as s:
+        job = Job(
+            source_path="", original_name="Live log", kind="scan",
+            status=JobStatus.running, log="Started scan",
+        )
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+        job_id = job.id
+
+    try:
+        detail = client.get(f"/jobs/{job_id}")
+        assert detail.status_code == 200
+        assert f'id="job-log-fragment-{job_id}"' in detail.text
+        assert f'hx-get="/jobs/{job_id}/log" hx-trigger="load" hx-swap="outerHTML"' in detail.text
+        assert "Started scan" in detail.text
+        assert "Refreshes automatically while this job is active." in detail.text
+    finally:
+        with session() as s:
+            row = s.get(Job, job_id)
+            if row:
+                s.delete(row)
+                s.commit()
 
 
 def test_incomplete_redirects_to_completions(client):

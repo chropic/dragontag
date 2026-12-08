@@ -636,6 +636,39 @@ def read_lyrics_bundle(path: Path) -> tuple[str | None, str | None]:
     return lyrics, ttml
 
 
+def has_ambiguous_sylt_timing(path: Path, ttml: str | None = None) -> bool:
+    """Preserve SYLT timing unless it agrees with an explicit line-timed TTML."""
+    suffix = _suffix(path)
+    if suffix not in (".mp3", ".wav"):
+        return False
+    from mutagen.mp3 import MP3
+    from mutagen.wave import WAVE
+
+    audio = (MP3 if suffix == ".mp3" else WAVE)(str(path))
+    tags = audio.tags
+    frames = tags.getall("SYLT") if tags else []
+    if not frames:
+        return False
+    from .lyrics_format import ttml_has_valid_line_timing, ttml_to_id3_items
+
+    if (
+        len(frames) != 1
+        or getattr(frames[0], "format", 2) != 2
+        or not ttml_has_valid_line_timing(ttml)
+    ):
+        return True
+    items = []
+    for text, timestamp in frames[0].text or []:
+        try:
+            timestamp = int(timestamp)
+        except (TypeError, ValueError):
+            return True
+        if not isinstance(text, str) or not text.strip():
+            return True
+        items.append((text.strip(), timestamp))
+    return not items or items != ttml_to_id3_items(ttml)
+
+
 def read_lyrics(path: Path) -> str | None:
     """Read readable lyrics, including lyrics carried only as TTML or ID3 SYLT."""
     return read_lyrics_bundle(path)[0]

@@ -74,6 +74,9 @@ def fetch_lyrics_for_track(
     from ..config import settings
 
     cfg = settings()
+    upgrade_existing = bool(
+        not only_missing and getattr(cfg, "lyrics_upgrade_native", False)
+    )
     with session() as s:
         track = s.get(Track, track_id)
         if not track:
@@ -84,39 +87,81 @@ def fetch_lyrics_for_track(
         )
 
     path = Path(path_str)
+    current_lyrics = current_ttml = None
+    existing_bundle = None
     if ctx:
         ctx.check_cancelled()
+    _lyrics_phase(ctx, "Checking track and embedded lyrics", item=path.name)
     with filelock.path_lock(path):
         blocked = _track_mutation_blocked(track_id, path)
         if blocked:
             return blocked
-        if only_missing or cfg.lyrics_skip_existing:
+        if upgrade_existing or only_missing or cfg.lyrics_skip_existing:
             current_lyrics, current_ttml = read_lyrics_bundle(path)
-            if current_lyrics or current_ttml:
-                with session() as s:
-                    track = s.get(Track, track_id)
-                    if track and track.path == path_str and not track.has_lyrics:
-                        track.has_lyrics = True
-                        s.add(track)
-                        s.commit()
+            has_existing = bool(current_lyrics or current_ttml)
+            if upgrade_existing and has_existing:
+                can_upgrade = _lyrics_can_upgrade(path, current_lyrics, current_ttml)
+                _mark_lyrics_present(track_id, path_str)
+                if not can_upgrade:
+                    return "already_present"
+                existing_bundle = (current_lyrics, current_ttml)
+            elif has_existing:
+                _mark_lyrics_present(track_id, path_str)
                 return "already_present"
 
     if ctx:
         ctx.check_cancelled()
-    fetched = lyrics_fetcher.fetch_result(
-        artist=artist, title=title, album=album, duration=duration
+    _lyrics_phase(
+        ctx,
+        "Searching for verified native lyric timing"
+        if existing_bundle is not None
+        else "Searching lyric providers",
+        item=f"{artist} — {title}",
     )
+    lookup_kwargs = {
+        "artist": artist,
+        "title": title,
+        "album": album,
+        "duration": duration,
+    }
+    if existing_bundle is not None:
+        lookup_kwargs["native_only"] = True
+    fetched = lyrics_fetcher.fetch_result(**lookup_kwargs)
     if ctx:
         ctx.check_cancelled()
     if not fetched:
+        if existing_bundle is not None:
+            if ctx:
+                ctx.log("No verified native lyric timing found; existing lyrics were kept.")
+            return "already_present"
         return "not_found"
 
-    advisory = 1 if is_explicit(fetched.text) else 0
+    upgrading = existing_bundle is not None
+    if upgrading:
+        _lyrics_phase(ctx, "Validating native lyric timing", item=path.name)
+    if upgrading and not _valid_lyrics_upgrade(fetched, existing_bundle[0]):
+        if ctx:
+            ctx.log("Native lyric timing was not a valid match; existing lyrics were kept.")
+        return "already_present"
+
+    advisory = None if upgrading else (1 if is_explicit(fetched.text) else 0)
+    _lyrics_phase(ctx, "Rechecking embedded lyrics before write", item=path.name)
     with filelock.path_lock(path):
         blocked = _track_mutation_blocked(track_id, path)
         if blocked:
             return blocked
-        if only_missing or cfg.lyrics_skip_existing:
+        if upgrading:
+            current_lyrics, current_ttml = read_lyrics_bundle(path)
+            if (
+                (current_lyrics, current_ttml) != existing_bundle
+                or not _lyrics_can_upgrade(path, current_lyrics, current_ttml)
+            ):
+                if current_lyrics or current_ttml:
+                    _mark_lyrics_present(track_id, path_str)
+                if ctx:
+                    ctx.log("Lyrics changed during lookup; upgrade skipped.")
+                return "already_present"
+        elif only_missing or cfg.lyrics_skip_existing:
             current_lyrics, current_ttml = read_lyrics_bundle(path)
             if current_lyrics or current_ttml:
                 with session() as s:
@@ -126,7 +171,13 @@ def fetch_lyrics_for_track(
                         s.add(track)
                         s.commit()
                 return "already_present"
-        write_lyrics(path, fetched.text, advisory, fetched.ttml)
+        _lyrics_phase(ctx, "Writing lyrics atomically", item=path.name)
+        write_lyrics(
+            path,
+            current_lyrics if upgrading else fetched.text,
+            advisory,
+            fetched.ttml,
+        )
 
         # Keep the disk write and cache update ordered with other tag edits.
         try:
@@ -134,14 +185,68 @@ def fetch_lyrics_for_track(
                 track = s.get(Track, track_id)
                 if track and track.path == path_str:
                     track.has_lyrics = True
-                    track.advisory = advisory
+                    if not upgrading:
+                        track.advisory = advisory
                     s.add(track)
                     s.commit()
         except Exception as e:
             log.exception("fetch-lyrics: DB sync failed for %s (lyrics already written)", path)
             if ctx:
                 ctx.log(f"Lyrics were written but their index update failed for {path}: {e}")
-    return "fetched"
+    if ctx:
+        ctx.log(
+            "Existing lyrics upgraded to native timing."
+            if upgrading else "Lyrics fetched and embedded."
+        )
+    return "upgraded" if upgrading else "fetched"
+
+
+def _lyrics_phase(ctx, message: str, *, item: str | None = None) -> None:
+    if ctx is not None and hasattr(ctx, "phase"):
+        ctx.phase(message, item=item)
+
+
+def _mark_lyrics_present(track_id: int, path_str: str) -> None:
+    with session() as s:
+        track = s.get(Track, track_id)
+        if track and track.path == path_str and not track.has_lyrics:
+            track.has_lyrics = True
+            s.add(track)
+            s.commit()
+
+
+def _lyrics_can_upgrade(
+    path: Path, lyrics: str | None, ttml: str | None
+) -> bool:
+    """Only plain lyrics or confidently line-timed TTML are upgrade targets."""
+    from ..tagging.lyrics_format import ttml_has_valid_line_timing
+    from ..tagging.partial import has_ambiguous_sylt_timing
+
+    if not lyrics or not lyrics.strip():
+        return False
+    if has_ambiguous_sylt_timing(path, ttml):
+        return False
+    return not ttml or not ttml.strip() or ttml_has_valid_line_timing(ttml)
+
+
+def _valid_lyrics_upgrade(fetched, existing_lyrics: str | None) -> bool:
+    from ..tagging.lyrics_format import (
+        ttml_has_valid_native_timing,
+        ttml_to_plain_text,
+    )
+
+    if (
+        not isinstance(fetched.text, str)
+        or fetched.sync_level not in {"word", "character", "syllable"}
+        or not fetched.text.strip()
+        or not existing_lyrics
+        or " ".join(fetched.text.split()) != " ".join(existing_lyrics.split())
+        or not ttml_has_valid_native_timing(fetched.ttml)
+    ):
+        return False
+    return " ".join(ttml_to_plain_text(fetched.ttml).split()) == " ".join(
+        fetched.text.split()
+    )
 
 
 def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
@@ -152,32 +257,54 @@ def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
         tracks = s.exec(select(Track).where(
             Track.library_folder_id == folder_id,
         )).all()
+    if ctx:
+        ctx.phase(
+            "Selecting eligible tracks for lyrics",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     items = [
         t.id for t in tracks
         if not t.protected and Path(t.path).is_file()
     ]
     if ctx:
+        if items:
+            ctx.phase(
+                "Fetching or upgrading lyrics",
+                item=f"{len(items)} eligible track(s)",
+            )
+        else:
+            ctx.phase("No eligible tracks for lyrics")
         ctx.progress(0, len(items))
 
     fetched_count = 0
+    upgraded_count = 0
     skipped_existing = 0
+    outcomes: Counter[str] = Counter()
     for i, track_id in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
         try:
             status = fetch_lyrics_for_track(track_id, ctx=ctx)
+            outcomes[status] += 1
             if status == "fetched":
                 fetched_count += 1
+            elif status == "upgraded":
+                upgraded_count += 1
             elif status == "already_present":
                 skipped_existing += 1
                 if ctx:
-                    ctx.log("Skipped track — lyrics already embedded")
+                    ctx.log("Kept existing lyrics — no eligible upgrade.")
             elif status in {"protected", "track_changed"}:
                 if ctx:
                     ctx.log(f"Skipped track — {status.replace('_', ' ')}")
+            elif status == "not_found" and ctx:
+                ctx.log("No lyrics found.")
+            elif status not in {"fetched", "upgraded", "already_present", "not_found"} and ctx:
+                ctx.log(f"Skipped track — {status.replace('_', ' ')}")
         except TaskCancelled:
             raise
         except Exception as e:
+            outcomes["failed"] += 1
             log.exception("fetch-lyrics: failed for track %s", track_id)
             if ctx:
                 ctx.log(f"Failed to fetch lyrics for track {track_id}: {e}")
@@ -185,12 +312,15 @@ def fetch_lyrics_for_folder(folder_id: int, ctx=None) -> dict:
             ctx.progress(i, len(items))
     if ctx:
         ctx.log(
-            f"Lyrics embedded for {fetched_count}/{len(items)} track(s)"
-            + (f"; skipped existing on {skipped_existing}" if skipped_existing else "")
+            f"Lyrics results: {fetched_count} fetched, {upgraded_count} upgraded, "
+            f"{skipped_existing} existing kept, "
+            f"{outcomes['not_found']} not found, {outcomes['failed']} failed, "
+            f"{sum(outcomes[key] for key in ('protected', 'track_changed', 'track_missing', 'file_missing'))} skipped."
         )
     return {
         "processed": len(items),
         "fetched": fetched_count,
+        "upgraded": upgraded_count,
         "skipped_existing": skipped_existing,
     }
 
@@ -207,17 +337,30 @@ def fetch_covers_for_folder(folder_id: int, ctx=None) -> dict:
             Track.library_folder_id == folder_id,
             Track.mb_album_id.is_not(None),
         )).all()
+    if ctx:
+        ctx.phase(
+            "Selecting tracks eligible for cover-art lookup",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     items = [
         (t.id, Path(t.path), t.mb_album_id)
         for t in tracks if not t.protected and Path(t.path).exists()
     ]
     if ctx:
+        if items:
+            ctx.phase(
+                "Fetching cover art from the Cover Art Archive",
+                item=f"{len(items)} eligible track(s)",
+            )
+        else:
+            ctx.phase("No eligible tracks for cover-art fetching")
         ctx.progress(0, len(items))
 
     fetched_count = 0
     for i, (track_id, p, mb_album_id) in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
+            ctx.progress(i - 1, len(items), item=p.name)
         try:
             cover = fetch_for_release(mb_album_id)
             if cover:
@@ -258,12 +401,16 @@ def extract_embedded_covers(folder_id: int, ctx=None) -> dict:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
     seen_dirs: set[Path] = set()
     if ctx:
+        if tracks:
+            ctx.phase("Extracting embedded cover art", item=f"{len(tracks)} track(s)")
+        else:
+            ctx.phase("No tracks to check for embedded cover art")
         ctx.progress(0, len(tracks))
     for i, t in enumerate(tracks, start=1):
         p = Path(t.path)
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(tracks), item=p.name)
+            ctx.progress(i - 1, len(tracks), item=p.name)
         if t.protected or not p.exists():
             continue
         parent = p.parent
@@ -295,6 +442,8 @@ def extract_embedded_covers(folder_id: int, ctx=None) -> dict:
             log.debug("extract cover %s: %s", p, e)
             if ctx:
                 ctx.log(f"Could not extract cover art from {p}: {e}")
+    if ctx:
+        ctx.progress(len(tracks), len(tracks))
     summary = {"written": written, "skipped": skipped, "errors": errors}
     log.info("extract_embedded_covers(%d): %s", folder_id, summary)
     if ctx:
@@ -388,9 +537,12 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
     """
     from ..ingest.pipeline import is_track_protected
 
+    if ctx:
+        ctx.phase("Checking for an installed ReplayGain tool")
     tool = _find_replaygain_tool()
     if not tool:
         if ctx:
+            ctx.phase("ReplayGain skipped: no rsgain or loudgain tool is installed")
             ctx.log(
                 "Neither rsgain nor loudgain found — install one, or set "
                 "'replaygain_tool_path' in Settings — skipping"
@@ -398,10 +550,20 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
         return {"ok": False, "reason": "rsgain/loudgain not found"}
     with session() as s:
         folder = s.get(LibraryFolder, folder_id)
-        if not folder:
-            return {"ok": False, "reason": "Folder not found"}
-        tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+        tracks = (
+            s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+            if folder else []
+        )
+    if not folder:
+        if ctx:
+            ctx.phase("Library folder not found; ReplayGain has no work to do")
+        return {"ok": False, "reason": "Folder not found"}
 
+    if ctx:
+        ctx.phase(
+            "Collecting existing audio files for ReplayGain",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     album_dirs: dict[Path, list[tuple[int, Path, bool]]] = {}
     rsgain = "rsgain" in Path(tool).name.lower()
     protected_dirs = {
@@ -413,17 +575,20 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
             item = (t.id, p, t.protected)
             album_dirs.setdefault(p.parent, []).append(item)
     if not album_dirs:
+        if ctx:
+            ctx.phase("No existing album folders need ReplayGain")
         return {"ok": True, "albums": 0, "failed": 0}
 
     failed = 0
     skipped_protected = 0
     dirs = sorted(album_dirs)
     if ctx:
+        ctx.phase("Computing ReplayGain by album folder", item=f"{len(dirs)} album folder(s)")
         ctx.progress(0, len(dirs))
     for i, d in enumerate(dirs, start=1):
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(dirs), item=d.name)
+            ctx.progress(i - 1, len(dirs), item=d.name)
         files = album_dirs[d]
         if d in protected_dirs or any(protected for _, _, protected in files):
             skipped_protected += 1
@@ -456,6 +621,7 @@ def recompute_replaygain(folder_id: int, ctx=None) -> dict:
             if ctx:
                 ctx.log(f"{d.name}: {e}")
     if ctx:
+        ctx.progress(len(dirs), len(dirs))
         ctx.log(
             f"ReplayGain done for {len(dirs) - failed - skipped_protected}/{len(dirs)} album folder(s)"
             + (f"; skipped {skipped_protected} protected album(s)" if skipped_protected else "")
@@ -478,18 +644,24 @@ def verify_integrity(folder_id: int, ctx=None) -> dict:
     try:
         from mutagen import File as MFile
     except Exception:
+        if ctx:
+            ctx.phase("Integrity check unavailable: Mutagen is not installed")
         return {"ok": False, "reason": "mutagen not available"}
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
     bad: list[str] = []
     checked = 0
     if ctx:
+        if tracks:
+            ctx.phase("Checking audio files with Mutagen", item=f"{len(tracks)} track(s)")
+        else:
+            ctx.phase("No tracks to check for file integrity")
         ctx.progress(0, len(tracks))
     for i, t in enumerate(tracks, start=1):
         p = Path(t.path)
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(tracks), item=p.name)
+            ctx.progress(i - 1, len(tracks), item=p.name)
         if not p.exists():
             bad.append(f"missing: {t.path}")
             continue
@@ -503,6 +675,8 @@ def verify_integrity(folder_id: int, ctx=None) -> dict:
             _ = getattr(f, "info", None)
         except Exception as e:
             bad.append(f"{t.path}: {e}")
+    if ctx:
+        ctx.progress(len(tracks), len(tracks))
     summary = {"checked": checked, "bad": bad[:50], "bad_count": len(bad)}
     log.info("verify_integrity(%d): %s", folder_id, {"checked": checked, "bad_count": len(bad)})
     if ctx:
@@ -862,15 +1036,24 @@ def find_missing_tracks(folder_id: int, ctx=None, *, release_id: str | None = No
             stmt = stmt.where(Track.mb_album_id == release_id)
         tracks = s.exec(stmt).all()
     if folder is None:
+        if ctx:
+            ctx.phase("Library folder not found; marking its incomplete-album report stale")
         count = _mark_incomplete_albums_stale(folder_id, release_id)
         return {"missing": [], "count": count, "stale": count}
 
     # A DB snapshot cannot prove that a missing slot is absent when its library
     # mount is unavailable. Keep the prior report visible but non-actionable.
+    if ctx:
+        ctx.phase("Checking library availability", item=Path(folder.path).name)
     try:
         with os.scandir(folder.path):
             pass
     except OSError:
+        if ctx:
+            ctx.phase(
+                "Library root is unavailable; preserving the report as stale",
+                item=Path(folder.path).name,
+            )
         count = _mark_incomplete_albums_stale(folder_id, release_id)
         return {"missing": [], "count": count, "stale": count}
 
@@ -887,11 +1070,18 @@ def find_missing_tracks(folder_id: int, ctx=None, *, release_id: str | None = No
     snapshots: dict[str, dict] = {}
     failed: set[str] = set()
     if ctx:
+        if grouped:
+            ctx.phase(
+                "Refreshing MusicBrainz release inventories",
+                item=f"{len(grouped)} album(s)",
+            )
+        else:
+            ctx.phase("No MusicBrainz-linked albums to check")
         ctx.progress(0, len(grouped))
     for i, (mb_album_id, group) in enumerate(grouped.items(), start=1):
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(grouped), item=group[0].album or mb_album_id)
+            ctx.progress(i - 1, len(grouped), item=group[0].album or mb_album_id)
         try:
             rel = mbq.fetch_release(mb_album_id)
             if rel.get("id") and rel["id"] != mb_album_id:
@@ -941,6 +1131,7 @@ def find_missing_tracks(folder_id: int, ctx=None, *, release_id: str | None = No
 
     if ctx:
         ctx.check_cancelled()
+        ctx.phase("Saving refreshed incomplete-album results", item=f"{len(snapshots)} album(s)")
 
     # Update successful release snapshots, retain failed lookups as stale, and
     # remove rows only for successful releases that are now complete or gone.
@@ -985,6 +1176,8 @@ def find_missing_tracks(folder_id: int, ctx=None, *, release_id: str | None = No
         "count": len(snapshots),
         "stale": len(failed),
     }
+    if ctx:
+        ctx.progress(len(grouped), len(grouped))
     log.info("find_missing_tracks(%d): %s", folder_id, {"count": len(snapshots), "stale": len(failed)})
     if ctx:
         ctx.log(
@@ -1006,18 +1199,30 @@ def tag_advisories_for_folder(folder_id: int, ctx=None) -> dict:
 
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+    if ctx:
+        ctx.phase(
+            "Selecting tracks for advisory re-evaluation",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     items = [
         (t.id, Path(t.path))
         for t in tracks if not t.protected and Path(t.path).exists()
     ]
     if ctx:
+        if items:
+            ctx.phase(
+                "Re-evaluating advisory ratings from embedded lyrics",
+                item=f"{len(items)} eligible track(s)",
+            )
+        else:
+            ctx.phase("No eligible tracks to re-evaluate advisories")
         ctx.progress(0, len(items))
 
     tagged = 0
     for i, (track_id, p) in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(items), item=p.name)
+            ctx.progress(i - 1, len(items), item=p.name)
         try:
             # path_lock around the read-then-write pair: the advisory is
             # derived from the lyrics read moments earlier, so nothing may
@@ -1056,6 +1261,7 @@ def tag_advisories_for_folder(folder_id: int, ctx=None) -> dict:
             if ctx:
                 ctx.log(f"Failed to update advisory for {p}: {e}")
     if ctx:
+        ctx.progress(len(items), len(items))
         ctx.log(f"Advisory re-evaluated for {tagged}/{len(items)} track(s) with lyrics")
     return {"processed": len(items), "tagged": tagged}
 
@@ -1079,6 +1285,11 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
 
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+    if ctx:
+        ctx.phase(
+            "Selecting tracks eligible for genre backfill",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     items = [
         (t.id, t.mb_track_id, t.mb_release_group_id, Path(t.path))
         for t in tracks
@@ -1087,6 +1298,10 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
         and Path(t.path).exists()
     ]
     if ctx:
+        if items:
+            ctx.phase("Checking eligible tracks for missing genres", item=f"{len(items)} track(s)")
+        else:
+            ctx.phase("No eligible MusicBrainz-linked tracks for genre backfill")
         ctx.progress(0, len(items))
 
     filled = 0
@@ -1095,7 +1310,7 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
     for i, (track_id, mb_track_id, mb_rg_id, p) in enumerate(items, start=1):
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(items), item=p.name)
+            ctx.progress(i - 1, len(items), item=p.name)
         try:
             with filelock.path_lock(p):
                 if _track_mutation_blocked(track_id, p):
@@ -1139,6 +1354,7 @@ def fix_genres_for_folder(folder_id: int, ctx=None) -> dict:
             if ctx:
                 ctx.log(f"Failed to write genre for {p}: {e}")
     if ctx:
+        ctx.progress(len(items), len(items))
         ctx.log(
             f"Genres filled for {filled}/{len(items)} track(s) "
             f"({had_genre} already had a genre, {no_data} had no MusicBrainz genre available)"
@@ -1217,14 +1433,24 @@ def find_duplicates(folder_id: int, ctx=None) -> dict:
     Never deletes anything."""
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+    if ctx:
+        ctx.phase(
+            "Selecting existing files for duplicate checks",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     tracks = [t for t in tracks if Path(t.path).exists()]
 
     if ctx:
+        if tracks:
+            ctx.phase("Grouping files to find likely duplicates", item=f"{len(tracks)} audio file(s)")
+        else:
+            ctx.phase("No existing audio files to check for duplicates")
         ctx.progress(0, len(tracks))
     groups = duplicate_groups(tracks)
 
     files = sum(len(g) for g in groups)
     if ctx:
+        ctx.progress(len(tracks), len(tracks), item=f"{len(groups)} duplicate group(s)")
         for g in groups[:50]:
             ctx.log(f"duplicate group ({len(g)}): " + " | ".join(t.path for t in g))
         ctx.log(f"Found {len(groups)} duplicate group(s) covering {files} file(s) — report only, nothing deleted")
@@ -1353,13 +1579,17 @@ def prune_library(folder_id: int, ctx=None) -> dict:
 
     with session() as s:
         folder = s.get(LibraryFolder, folder_id)
-        if not folder:
-            return {"junk_removed": 0, "quarantined": 0, "dirs_removed": 0, "dead_reported": 0}
-        lib_root = Path(folder.path)
+        lib_root = Path(folder.path) if folder else None
+    if lib_root is None:
+        if ctx:
+            ctx.phase("Library folder not found; pruning has no work to do")
+        return {"junk_removed": 0, "quarantined": 0, "dirs_removed": 0, "dead_reported": 0}
 
     junk: list[Path] = []
     all_dirs: set[Path] = set()
     qroot = _quarantine_root(lib_root)
+    if ctx:
+        ctx.phase("Scanning the library for recognized junk", item=lib_root.name)
     for dirpath, _dirnames, filenames in os.walk(lib_root):
         d = Path(dirpath)
         if _is_under(d, qroot):
@@ -1372,13 +1602,17 @@ def prune_library(folder_id: int, ctx=None) -> dict:
                 junk.append(d / fn)
 
     if ctx:
-        ctx.progress(0, len(junk) or 1)
+        if junk:
+            ctx.phase("Removing recognized junk files", item=f"{len(junk)} file(s)")
+        else:
+            ctx.phase("No recognized junk found; checking for dead folders", item=lib_root.name)
+        ctx.progress(0, len(junk))
     removed = 0
     run_ts = now_utc().strftime("%Y%m%dT%H%M%SZ")
     for i, f in enumerate(junk, start=1):
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(junk), item=f.name)
+            ctx.progress(i - 1, len(junk), item=f.name)
         try:
             f.unlink()
             removed += 1
@@ -1389,7 +1623,18 @@ def prune_library(folder_id: int, ctx=None) -> dict:
                 ctx.log(f"could not delete {f}: {e}")
 
     quarantined = 0
-    for dead_dir in _find_dead_folders(lib_root, qroot=qroot, ctx=ctx):
+    if ctx:
+        ctx.phase("Searching for dead folders and orphaned leftovers", item=lib_root.name)
+    dead_folders = _find_dead_folders(lib_root, qroot=qroot, ctx=ctx)
+    if ctx:
+        if dead_folders:
+            ctx.phase(
+                "Quarantining dead-folder leftovers",
+                item=f"{len(dead_folders)} folder(s)",
+            )
+        else:
+            ctx.phase("No dead-folder leftovers to quarantine")
+    for dead_dir in dead_folders:
         for dirpath, dirnames, filenames in os.walk(dead_dir):
             current_dir = Path(dirpath)
             if _is_under(current_dir, qroot):
@@ -1406,10 +1651,14 @@ def prune_library(folder_id: int, ctx=None) -> dict:
 
     if quarantined:
         _exclude_quarantine_from_scans(qroot)
+    if ctx:
+        ctx.phase("Removing empty library directories", item=f"{len(all_dirs)} scanned folder(s)")
     dirs_removed = _prune_empty_dirs(all_dirs, lib_root)
+    if ctx:
+        ctx.phase("Checking for remaining dead folders", item=lib_root.name)
     dead_reported = _report_dead_folders(lib_root, ctx)
     if ctx:
-        ctx.progress(len(junk) or 1, len(junk) or 1)
+        ctx.progress(len(junk), len(junk))
         ctx.log(
             f"Removed {removed} junk file(s), quarantined {quarantined} dead-folder "
             f"leftover(s), and pruned {dirs_removed} empty dir(s); "
@@ -1888,13 +2137,16 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
     mode = "apply" if apply else "report"
     with session() as s:
         folder = s.get(LibraryFolder, folder_id)
-        if not folder:
-            return {"mode": mode, "twin_groups": 0}
-        lib_root = Path(folder.path)
-        pathmap = {
-            t.path: t
-            for t in s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
-        }
+        if folder:
+            lib_root = Path(folder.path)
+            pathmap = {
+                t.path: t
+                for t in s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+            }
+    if not folder:
+        if ctx:
+            ctx.phase("Library folder not found; cleanup has no work to do")
+        return {"mode": mode, "twin_groups": 0}
 
     qroot = _quarantine_root(lib_root)
     run_ts = now_utc().strftime("%Y%m%dT%H%M%SZ")
@@ -1908,13 +2160,22 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
     quarantined_anything = False
 
     if not lib_root.exists():
-        ctx and ctx.log(f"library root does not exist: {lib_root}")
+        if ctx:
+            ctx.phase("Library root does not exist; cleanup has no work to do", item=lib_root.name)
+            ctx.log(f"library root does not exist: {lib_root}")
         return result
 
+    if ctx:
+        ctx.phase("Scanning for audio-bearing orphan discs", item=lib_root.name)
     audio_orphan_discs = _audio_bearing_orphan_discs(lib_root, qroot)
 
     # 0. Artist-level case-twin merge (fakemink/Fakemink) — before the album
     #    pass so album twins are then deduped inside the single merged artist.
+    if ctx:
+        ctx.phase(
+            "Checking artist folders for case twins",
+            item=f"{lib_root.name} ({mode})",
+        )
     with session() as s:
         _merge_artist_twins(
             s, lib_root, qroot, run_ts, pathmap, apply, source_dirs, result,
@@ -1924,6 +2185,8 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
             quarantined_anything = True
 
     # 1. Twin-folder merge, grouped per artist directory.
+    if ctx:
+        ctx.phase("Checking album folders for edition twins", item=lib_root.name)
     with session() as s:
         for artist_dir in sorted(p for p in lib_root.iterdir() if p.is_dir()):
             if (
@@ -1966,6 +2229,8 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
                         quarantined_anything = True
 
     # 2. Cover dedupe across every album directory (post-merge).
+    if ctx:
+        ctx.phase("Checking album folders for duplicate cover art", item=lib_root.name)
     for dp, dirnames, _fns in os.walk(lib_root):
         d = Path(dp)
         _skip_trash(d, dirnames, qroot)
@@ -1979,8 +2244,15 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
             quarantined_anything = True
 
     # 3. Dead folders (no audio anywhere below): quarantine their leftovers.
+    if ctx:
+        ctx.phase("Searching for dead folders", item=lib_root.name)
     dead = _find_dead_folders(lib_root, qroot, ctx)
     result["dead_folders"] = len(dead)
+    if ctx:
+        if dead:
+            ctx.phase("Reviewing dead-folder leftovers", item=f"{len(dead)} folder(s) ({mode})")
+        else:
+            ctx.phase("No dead folders found")
     for dd in dead:
         for dp, dirnames, fns in os.walk(dd):
             d = Path(dp)
@@ -2004,16 +2276,25 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
     # Empty orphan-disc trees have no files for _find_dead_folders to report.
     # Include their descendants as candidates; only empty directories are pruned.
     if apply:
+        if ctx:
+            ctx.phase("Collecting empty orphan-disc directories", item=lib_root.name)
         for album_dir, _disc_subs in _find_orphan_disc_albums(lib_root, qroot):
             source_dirs.update(Path(dp) for dp, _dn, _fns in os.walk(album_dir))
 
     # 4. Prune emptied directories (apply only).
     if apply and source_dirs:
         from .organizer import _prune_empty_dirs
+        if ctx:
+            ctx.phase(
+                "Pruning emptied source directories",
+                item=f"{len(source_dirs)} directory candidate(s)",
+            )
         result["dirs_removed"] = _prune_empty_dirs(source_dirs, lib_root)
 
     # 5. Keep the quarantine root out of future scans/ingests.
     if quarantined_anything:
+        if ctx:
+            ctx.phase("Excluding the quarantine folder from future scans")
         _exclude_quarantine_from_scans(qroot)
 
     if ctx:
@@ -2027,6 +2308,12 @@ def cleanup_library(folder_id: int, ctx=None, *, apply: bool = False) -> dict:
         if quarantined_anything:
             summary += f" — quarantine dir: {qroot}"
         ctx.log(summary)
+        if not any(result[key] for key in (
+            "twin_groups", "artist_twin_groups", "audio_moved",
+            "quarantined", "covers_deduped", "dead_folders",
+            "dirs_removed", "skipped_protected", "conflicts",
+        )):
+            ctx.phase("Cleanup found no twin, cover, or dead-folder candidates", item=lib_root.name)
     log.info("cleanup_library(%d)[%s]: %s", folder_id, mode, result)
     return result
 
@@ -2048,9 +2335,14 @@ def scan_health(folder_id: int, ctx=None) -> dict:
 
     with session() as s:
         folder = s.get(LibraryFolder, folder_id)
-        if not folder:
-            return {"ok": False, "reason": "Folder not found"}
-        tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+        tracks = (
+            s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+            if folder else []
+        )
+    if not folder:
+        if ctx:
+            ctx.phase("Library folder not found; health scan has no work to do")
+        return {"ok": False, "reason": "Folder not found"}
 
     cover_jpg_cache: dict[Path, bool] = {}  # album dir -> has a cover.jpg
 
@@ -2063,11 +2355,18 @@ def scan_health(folder_id: int, ctx=None) -> dict:
     missing_cover: list[tuple[Track, str]] = []  # (track, signal)
     checked = 0
     if ctx:
+        if tracks:
+            ctx.phase(
+                "Scanning indexed tracks for missing genres and cover art",
+                item=f"{len(tracks)} track(s)",
+            )
+        else:
+            ctx.phase("No indexed tracks to scan for health gaps")
         ctx.progress(0, len(tracks))
     for i, t in enumerate(tracks, start=1):
         if ctx:
             ctx.check_cancelled()
-            ctx.progress(i, len(tracks), item=Path(t.path).name)
+            ctx.progress(i - 1, len(tracks), item=Path(t.path).name)
         p = Path(t.path)
         if not p.exists():
             continue  # stale row; the scanner owns pruning
@@ -2090,6 +2389,11 @@ def scan_health(folder_id: int, ctx=None) -> dict:
             if not data:
                 missing_cover.append((t, "no embedded art, no cover.jpg"))
 
+    if ctx:
+        ctx.phase(
+            "Saving refreshed health findings",
+            item=f"{len(missing_genre)} genre, {len(missing_cover)} cover",
+        )
     # Delete-then-insert per (folder, category): stale rows for now-fixed
     # files must disappear.
     with session() as s:
@@ -2116,6 +2420,8 @@ def scan_health(folder_id: int, ctx=None) -> dict:
             ))
         s.commit()
 
+    if ctx:
+        ctx.progress(len(tracks), len(tracks))
     summary = {
         "checked": checked,
         "missing_genre": len(missing_genre),
@@ -2181,12 +2487,22 @@ def validate_tags(folder_id: int, ctx=None) -> dict:
     track total (see :func:`tag_problems`)."""
     with session() as s:
         tracks = s.exec(select(Track).where(Track.library_folder_id == folder_id)).all()
+    if ctx:
+        ctx.phase(
+            "Selecting existing files for tag validation",
+            item=f"{len(tracks)} indexed track(s)",
+        )
     items = [t for t in tracks if Path(t.path).exists()]
 
     if ctx:
+        if items:
+            ctx.phase("Checking tags for missing or suspicious values", item=f"{len(items)} track(s)")
+        else:
+            ctx.phase("No existing track files to validate")
         ctx.progress(0, len(items))
     problems = [f"{Path(t.path).name}: {msg}" for t, msg in tag_problems(items)]
     if ctx:
+        ctx.progress(len(items), len(items))
         for line in problems[:100]:
             ctx.log(line)
         ctx.log(f"Checked {len(items)} track(s): {len(problems)} problem(s) — report only")
@@ -2397,6 +2713,13 @@ def repair_ttml_all_libraries(
         "failures": 0,
     }
     if ctx:
+        if roots:
+            ctx.phase(
+                "Scanning library roots for TTML timing issues",
+                item=f"{len(roots)} configured root(s)",
+            )
+        else:
+            ctx.phase("No configured library roots for TTML repair")
         ctx.log(f"Checking {len(roots)} configured library root(s) for TTML timing issues.")
         ctx.progress(0)
 
@@ -2413,6 +2736,8 @@ def repair_ttml_all_libraries(
         if ctx:
             ctx.check_cancelled()
         root = Path(os.path.abspath(root))
+        if ctx:
+            ctx.phase("Checking library root for TTML repair", item=root.name)
         try:
             root_stat = root.lstat()
             if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
@@ -2458,6 +2783,7 @@ def repair_ttml_all_libraries(
             continue
 
         if ctx:
+            ctx.phase("Walking and repairing TTML files", item=root.name)
             ctx.log(f"Scanning {root}")
 
         def walk_error(exc: OSError) -> None:
@@ -2549,6 +2875,8 @@ def repair_ttml_all_libraries(
     if not accessible:
         raise OSError("No configured library root is accessible")
 
+    if ctx and not stats["scanned"]:
+        ctx.phase("No eligible audio files or TTML sidecars found to repair")
     summary = (
         f"TTML repair finished — scanned {stats['scanned']}, "
         f"repaired {stats['repaired_audio']} audio file(s) and "

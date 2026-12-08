@@ -164,6 +164,7 @@ def test_health_cover_uses_configured_release_group_fallback_and_resolves_report
     )
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=lambda _line: None,
     )
@@ -202,6 +203,7 @@ def test_health_genre_zero_result_logs_why(folder, monkeypatch):
     logs = []
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=logs.append,
     )
@@ -228,7 +230,8 @@ def test_existing_genre_clears_stale_finding_without_musicbrainz_id(folder, monk
         item_id = item.id
     monkeypatch.setattr("dragontag.app.tagging.partial.read_genre", lambda _: ["Jazz"])
     ctx = SimpleNamespace(
-        check_cancelled=lambda: None, progress=lambda *args, **kwargs: None,
+        check_cancelled=lambda: None, phase=lambda *args, **kwargs: None,
+        progress=lambda *args, **kwargs: None,
         log=lambda _: None,
     )
 
@@ -280,6 +283,7 @@ def test_cover_sidecar_failure_keeps_embedded_success_and_other_findings(
     logs = []
     ctx = SimpleNamespace(
         check_cancelled=lambda: None,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=logs.append,
     )
@@ -383,6 +387,7 @@ def test_stopping_complete_all_leaves_current_album_job_running(folder, monkeypa
 
     ctx = SimpleNamespace(
         check_cancelled=check_cancelled,
+        phase=lambda *_args, **_kwargs: None,
         progress=lambda *_args, **_kwargs: None,
         log=lambda *_args, **_kwargs: None,
     )

@@ -9,7 +9,9 @@ as a line-synced fallback where possible; network misses never fail ingest.
 from __future__ import annotations
 
 import logging
+import math
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +19,7 @@ from ..config import settings
 from .lyrics_format import (
     repair_ttml_paragraph_starts,
     timed_lines_to_ttml,
+    ttml_has_valid_native_timing,
     ttml_timing_level,
     ttml_to_line_ttml,
     ttml_to_plain_text,
@@ -51,6 +54,8 @@ def fetch_result(
     title: str | None,
     album: str | None = None,
     duration: float | None = None,
+    *,
+    native_only: bool = False,
 ) -> LyricsResult | None:
     """Return the best enabled lyric tier, preferring LiriQo's Apple Music data.
 
@@ -61,6 +66,8 @@ def fetch_result(
         return None
 
     cfg = settings()
+    if native_only and not cfg.lyrics_fetch_native:
+        return None
     if not (cfg.lyrics_fetch_native or cfg.lyrics_fetch_synced or cfg.lyrics_fetch_unsynced):
         return None
     query = _query_params(artist, title, album, duration)
@@ -77,9 +84,16 @@ def fetch_result(
             primary, artist, title, duration, data.get("metadata")
         ):
             primary_result = _candidate_result(
-                primary, cfg, video_id=data.get("videoId"), allow_raw_ttml=True
+                primary,
+                cfg,
+                video_id=data.get("videoId"),
+                allow_raw_ttml=True,
+                native_only=native_only,
             )
-            if primary_result and _lyrics_result_rank(primary_result) >= _preferred_tier_rank(cfg):
+            if primary_result and (
+                native_only
+                or _lyrics_result_rank(primary_result) >= _preferred_tier_rank(cfg)
+            ):
                 return primary_result
 
     providers = list(cfg.lyrics_fallback_providers)
@@ -106,15 +120,16 @@ def fetch_result(
             full.get("metadata") if isinstance(full, dict) else None,
         ):
             continue
-        result = _candidate_result(candidate, cfg)
-        if result is not None and _lyrics_result_rank(result) >= _lyrics_result_rank(
-            primary_result
+        result = _candidate_result(candidate, cfg, native_only=native_only)
+        if result is not None and (
+            native_only
+            or _lyrics_result_rank(result) >= _lyrics_result_rank(primary_result)
         ):
             return result
 
     # Preserve the original direct LRCLIB path as a resilience fallback when
     # its normalized LiriQo result is missing or unusable.
-    if "lrclib" in providers:
+    if not native_only and "lrclib" in providers:
         try:
             result = _fetch_lrclib(artist, title, album, duration, cfg)
             if result is not None and _lyrics_result_rank(result) >= _lyrics_result_rank(
@@ -123,7 +138,9 @@ def fetch_result(
                 return result
         except Exception as exc:
             log.debug("LRCLIB lyrics lookup failed for %r / %r: %s", artist, title, exc)
-    return primary_result if isinstance(data, dict) else None
+    return None if native_only else (
+        primary_result if isinstance(data, dict) else None
+    )
 
 
 def fetch(
@@ -213,6 +230,7 @@ def _candidate_result(
     *,
     video_id: Any = None,
     allow_raw_ttml: bool = False,
+    native_only: bool = False,
 ) -> LyricsResult | None:
     if candidate.get("instrumental") or candidate.get("isInstrumental"):
         return None
@@ -281,6 +299,46 @@ def _candidate_result(
         )
     if not plain.strip():
         return None
+    provider = str(candidate.get("provider") or "unknown")
+
+    if native_only:
+        raw_native_claim = sync_level in {"word", "character", "syllable"}
+        if (
+            raw_ttml
+            and raw_level == "word"
+            and ttml_has_valid_native_timing(raw_ttml)
+            and (
+                raw_native_claim
+                or (not sync_level and _raw_ttml_has_multiple_spans(raw_ttml))
+            )
+        ):
+            ttml_text = ttml_to_plain_text(raw_ttml)
+            if _norm(ttml_text) == _norm(plain):
+                native_level = (
+                    sync_level
+                    if sync_level in {"word", "character", "syllable"}
+                    else "word"
+                )
+                return LyricsResult(plain.strip(), provider, native_level, raw_ttml)
+        structured_native_claim = raw_native_claim or (
+            not sync_level and bool(top_words)
+        )
+        if (
+            has_word_timing
+            and structured_native_claim
+            and _native_timed_lines_are_valid(timed)
+        ):
+            timed_text = "\n".join(line["text"].strip() for line in timed)
+            if _norm(timed_text) == _norm(plain):
+                ttml = timed_lines_to_ttml(timed, word_timing=True)
+                if ttml and ttml_has_valid_native_timing(ttml):
+                    native_level = (
+                        sync_level
+                        if sync_level in {"word", "character", "syllable"}
+                        else "word"
+                    )
+                    return LyricsResult(plain.strip(), provider, native_level, ttml)
+        return None
 
     has_line_timing = (
         has_word_timing
@@ -292,7 +350,6 @@ def _candidate_result(
             for line in timed
         )
     )
-    provider = str(candidate.get("provider") or "unknown")
     if raw_level == "word" and cfg.lyrics_fetch_native:
         native_level = (
             sync_level if sync_level in {"word", "character", "syllable"} else "word"
@@ -316,6 +373,70 @@ def _candidate_result(
     if cfg.lyrics_fetch_unsynced:
         return LyricsResult(plain.strip(), provider, "plain")
     return None
+
+
+def _native_timed_lines_are_valid(lines: list) -> bool:
+    """Reject partial or malformed structured timings before an upgrade."""
+    if not lines:
+        return False
+    for line in lines:
+        if not isinstance(line, dict):
+            return False
+        text = line.get("text")
+        start = _finite_ms(line.get("start"))
+        end = _finite_ms(line.get("end"))
+        words = line.get("words")
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or start is None
+            or end is None
+            or end <= start
+            or not isinstance(words, list)
+            or not words
+        ):
+            return False
+        for word in words:
+            if not isinstance(word, dict):
+                return False
+            word_text = word.get("text")
+            word_start = _finite_ms(word.get("start"))
+            word_end = _finite_ms(word.get("end"))
+            if (
+                not isinstance(word_text, str)
+                or not word_text
+                or word_start is None
+                or word_end is None
+                or word_end <= word_start
+            ):
+                return False
+    return True
+
+
+def _raw_ttml_has_multiple_spans(ttml: str) -> bool:
+    try:
+        root = ET.fromstring(ttml)
+    except (ET.ParseError, ValueError):
+        return False
+    return any(
+        sum(
+            child.tag.rsplit("}", 1)[-1] == "span"
+            for child in paragraph.iter()
+            if child is not paragraph
+        ) > 1
+        for paragraph in root.iter()
+        if paragraph.tag.rsplit("}", 1)[-1] == "p"
+    )
+
+
+def _finite_ms(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _fetch_raw_ttml(video_id: Any) -> str | None:

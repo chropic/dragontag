@@ -75,6 +75,7 @@ def test_replaygain_passes_only_locked_indexed_files(folder, tmp_path, monkeypat
 
     lock_paths = []
     called = []
+    events = []
 
     @contextmanager
     def fake_path_lock(key):
@@ -88,13 +89,24 @@ def test_replaygain_passes_only_locked_indexed_files(folder, tmp_path, monkeypat
         "subprocess",
         SimpleNamespace(
             run=lambda *args, **kwargs: (
-                called.append(args) or SimpleNamespace(returncode=0, stderr="")
-            )
+                called.append(args)
+                or events.append("subprocess")
+                or SimpleNamespace(returncode=0, stderr="")
+            ),
         ),
     )
+    ctx = SimpleNamespace(
+        phase=lambda message, **_kwargs: events.append(("phase", message)),
+        progress=lambda *_args, **_kwargs: None,
+        check_cancelled=lambda: None,
+        log=lambda _line: None,
+    )
 
-    result = actions.recompute_replaygain(folder)
+    result = actions.recompute_replaygain(folder, ctx)
 
     assert result["failed"] == 0
     assert called == [(["/usr/bin/rsgain", "custom", "-a", "-s", "i", "-c", "p", str(audio.resolve())],)]
     assert lock_paths == [actions.filelock._key(audio)]
+    assert events.index(("phase", "Computing ReplayGain by album folder")) < events.index(
+        "subprocess"
+    )

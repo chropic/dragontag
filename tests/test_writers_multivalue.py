@@ -73,7 +73,10 @@ def test_reading_legacy_uslt_and_sylt_preserves_timing_for_full_retag(tmp_path):
     from mutagen.id3 import SYLT, USLT
     from mutagen.wave import WAVE
     from dragontag.app.tagging.lyrics_format import ttml_to_id3_items
-    from dragontag.app.tagging.partial import read_lyrics_bundle
+    from dragontag.app.tagging.partial import (
+        has_ambiguous_sylt_timing,
+        read_lyrics_bundle,
+    )
 
     p = tmp_path / "legacy-timed.wav"
     _make_wav(p)
@@ -95,4 +98,5 @@ def test_reading_legacy_uslt_and_sylt_preserves_timing_for_full_retag(tmp_path):
     lyrics, ttml = read_lyrics_bundle(p)
     assert lyrics == "hello world"
     assert ttml is not None
+    assert has_ambiguous_sylt_timing(p)
     assert ttml_to_id3_items(ttml) == [("hello", 1000), ("world", 1600)]

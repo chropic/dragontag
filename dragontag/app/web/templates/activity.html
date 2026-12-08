@@ -145,11 +145,13 @@
                 </form>
                 {% endif %}
               </div>
-              <details class="mt-2">
+              <details id="log-details-{{ j.id }}" class="mt-2">
                 <summary class="cursor-pointer text-xs" aria-controls="log-cell-{{ j.id }}"
-                         hx-get="/jobs/{{ j.id }}/log" hx-target="#log-cell-{{ j.id }}"
+                         hx-get="/jobs/{{ j.id }}/log?source=activity" hx-target="#log-cell-{{ j.id }}" hx-swap="innerHTML"
                          hx-trigger="click once">Log</summary>
-                <div id="log-cell-{{ j.id }}"><a class="underline" href="/jobs/{{ j.id }}">Open job details and log</a></div>
+                <div id="log-cell-{{ j.id }}" role="region" aria-label="Job {{ j.id }} log" aria-live="off">
+                  <a class="underline" href="/jobs/{{ j.id }}">Open job details and log</a>
+                </div>
               </details>
             </td>
           </tr>

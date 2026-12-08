@@ -33,6 +33,47 @@ def _make_wav(path: Path) -> None:
         w.writeframes(b"\x00\x00" * 50)
 
 
+def test_bulk_retag_reports_discovery_and_queue_phases(tmp_path, monkeypatch):
+    from dragontag.app.ingest import bulk
+
+    source = tmp_path / "album"
+    _make_wav(source / "01.wav")
+    _make_wav(source / "02.wav")
+    monkeypatch.setattr(
+        bulk,
+        "enqueue_directory",
+        lambda paths, **_kwargs: list(range(1, len(paths) + 1)),
+    )
+    monkeypatch.setattr(bulk, "submit", lambda _job_id: None)
+
+    class Ctx:
+        def __init__(self):
+            self.phases = []
+            self.progress_rows = []
+
+        def phase(self, message, *, item=None):
+            self.phases.append((message, item))
+
+        def progress(self, *args, **kwargs):
+            self.progress_rows.append((args, kwargs))
+
+        def check_cancelled(self):
+            pass
+
+        def log(self, _line):
+            pass
+
+    ctx = Ctx()
+
+    assert bulk.enqueue_folder(source, ctx=ctx) == 2
+    assert [message for message, _item in ctx.phases] == [
+        "Validating bulk re-tag source",
+        "Discovering audio files",
+        "Queuing discovered audio files",
+    ]
+    assert [row[0][0] for row in ctx.progress_rows] == [1, 2]
+
+
 def _wait_for_job(job_id: int, timeout: float = 10.0) -> Job:
     deadline = time.time() + timeout
     while time.time() < deadline:

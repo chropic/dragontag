@@ -1,6 +1,8 @@
 """Lyrics provider selection and timing conversion stay conservative/offline."""
 import xml.etree.ElementTree as ET
 
+import pytest
+
 from dragontag.app.config import UserSettings
 from dragontag.app.db import session
 from dragontag.app.ingest import pipeline
@@ -457,6 +459,143 @@ def test_primary_plain_result_does_not_block_enabled_timed_fallback(monkeypatch)
     assert result.sync_level == "word"
     assert len(calls) == 2
     assert calls[1]["full"] == 1
+
+
+def test_native_only_lookup_skips_lower_tiers_and_keeps_searching(monkeypatch):
+    cfg = UserSettings(lyrics_fallback_providers=["lrclib", "kuwo"])
+    monkeypatch.setattr(lyrics_fetcher, "settings", lambda: cfg)
+    calls = []
+
+    def fake_request(_url, params):
+        calls.append(params)
+        if params.get("full"):
+            return {
+                "tracks": [
+                    {
+                        "provider": "lrclib",
+                        "title": "Song",
+                        "artist": "Artist",
+                        "syncLevel": "line",
+                        "plain": "Hello world",
+                        "timed": [{"text": "Hello world", "start": 0, "end": 1000}],
+                    },
+                    {
+                        "provider": "kuwo",
+                        "title": "Song",
+                        "artist": "Artist",
+                        "syncLevel": "word",
+                        "plain": "Hello world",
+                        "timed": [{
+                            "text": "Hello world",
+                            "start": 0,
+                            "end": 1000,
+                            "words": [
+                                {"text": "Hello", "start": 0, "end": 500},
+                                {"text": "world", "start": 500, "end": 1000},
+                            ],
+                        }],
+                    },
+                ],
+            }
+        return {
+            "primary": {
+                "provider": "apple_music_liriqo",
+                "title": "Song",
+                "artist": "Artist",
+                "syncLevel": "plain",
+                "plain": "Hello world",
+            },
+        }
+
+    monkeypatch.setattr(lyrics_fetcher, "_request_json", fake_request)
+    monkeypatch.setattr(
+        lyrics_fetcher,
+        "_fetch_lrclib",
+        lambda *_args: pytest.fail("native-only lookup must not use LRCLIB text fallback"),
+    )
+
+    result = lyrics_fetcher.fetch_result("Artist", "Song", native_only=True)
+
+    assert result is not None
+    assert result.provider == "kuwo"
+    assert result.sync_level == "word"
+    assert ttml_timing_level(result.ttml) == "word"
+    assert len(calls) == 2
+
+
+def test_native_only_lookup_rejects_invalid_structured_timing():
+    result = lyrics_fetcher._candidate_result(
+        {
+            "provider": "kuwo",
+            "syncLevel": "word",
+            "plain": "Hello",
+            "timed": [{
+                "text": "Hello",
+                "start": 0,
+                "end": 1000,
+                "words": [{"text": "Hello", "start": 500, "end": 400}],
+            }],
+        },
+        UserSettings(),
+        native_only=True,
+    )
+
+    assert result is None
+
+
+def test_native_only_lookup_rejects_single_span_raw_ttml_as_ambiguous():
+    result = lyrics_fetcher._candidate_result(
+        {
+            "provider": "apple_music_liriqo",
+            "plain": "A whole line",
+            "ttml": (
+                '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+                '<p begin="00:00:01.000" end="00:00:02.000">'
+                '<span begin="00:00:01.000" end="00:00:02.000">'
+                'A whole line</span></p></div></body></tt>'
+            ),
+        },
+        UserSettings(),
+        native_only=True,
+    )
+
+    assert result is None
+
+
+def test_native_only_lookup_rejects_wrong_match_and_provider_errors(monkeypatch):
+    cfg = UserSettings(lyrics_fallback_providers=["kuwo"])
+    monkeypatch.setattr(lyrics_fetcher, "settings", lambda: cfg)
+    wrong_match = {
+        "provider": "kuwo",
+        "title": "Different song",
+        "artist": "Artist",
+        "syncLevel": "word",
+        "plain": "Wrong words",
+        "timed": [{
+            "text": "Wrong words",
+            "start": 0,
+            "end": 1000,
+            "words": [{"text": "Wrong", "start": 0, "end": 400}],
+        }],
+    }
+    responses = iter([
+        {"primary": wrong_match},
+        {"tracks": [wrong_match]},
+    ])
+    monkeypatch.setattr(lyrics_fetcher, "_request_json", lambda *_args: next(responses))
+    monkeypatch.setattr(
+        lyrics_fetcher,
+        "_fetch_lrclib",
+        lambda *_args: pytest.fail("native-only lookup must not use LRCLIB fallback"),
+    )
+    assert lyrics_fetcher.fetch_result("Artist", "Song", native_only=True) is None
+
+    monkeypatch.setattr(
+        lyrics_fetcher,
+        "_request_json",
+        lambda *_args: (_ for _ in ()).throw(OSError("provider unavailable")),
+    )
+    assert lyrics_fetcher.fetch_result("Artist", "Song", native_only=True) is None
 
 
 def test_character_level_timing_is_kept_as_native_spans():

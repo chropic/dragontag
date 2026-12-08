@@ -157,7 +157,11 @@ def run_task_by_type(task: ScheduledTask) -> int | None:
 
     if kind == "backup":
         from .backup import create_backup
-        return tasks.run_task("backup", name, lambda ctx: str(create_backup()))
+        def run(ctx):
+            ctx.phase("Starting scheduled backup")
+            return str(create_backup(ctx=ctx))
+
+        return tasks.run_task("backup", name, run)
 
     raise AssertionError(f"registered task type has no dispatcher: {kind}")
 

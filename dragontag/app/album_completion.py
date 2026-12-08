@@ -398,8 +398,9 @@ def _transfer_outcome(transfer: dict) -> str:
 
 def _wait_batch(
     client: SlskdClient, batch_id: str, source: dict, downloads_root: Path,
-    destination: str, ctx, current: int,
+    destination: str, ctx, current: int, item: str,
 ) -> Path:
+    ctx.phase("Waiting for slskd transfer", item=item)
     deadline = time.monotonic() + DOWNLOAD_TIMEOUT_SECONDS
     publish_deadline = None
     while time.monotonic() < deadline:
@@ -426,7 +427,7 @@ def _wait_batch(
             raise RuntimeError(
                 f"slskd transfer failed: {transfers[0].get('exception') or 'unknown error'}"
             )
-        ctx.progress(current, item=f"Waiting for slskd: {source['filename']}")
+        ctx.progress(current, item=item)
         time.sleep(2)
     raise TimeoutError("slskd download did not complete within 6 hours")
 
@@ -470,7 +471,7 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
             folder = s.get(LibraryFolder, folder_id)
             if not folder or not folder.enabled:
                 raise RuntimeError("The selected library folder is unavailable or disabled")
-        ctx.log("Refreshing the MusicBrainz release inventory before acquisition.")
+        ctx.phase("Refreshing MusicBrainz release inventory")
         find_missing_tracks(folder_id, ctx=ctx, release_id=release_id)
         ctx.check_cancelled()
         with session() as s:
@@ -562,6 +563,7 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
                 if batch_id else None
             )
             if prior_path:
+                ctx.phase("Reusing validated staged audio", item=item_label)
                 job = pipeline.enqueue(prior_path, pinned_candidate=_pinned(album, slot, score=0.90))
                 slot_state.update(ingest_job_id=job.id, status="queued")
                 slot_states[release_track_id] = slot_state
@@ -600,6 +602,7 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
                 batch_id = None
 
             if source is None:
+                ctx.phase("Searching for a matching audio source", item=item_label)
                 if search_id:
                     try:
                         responses = client.search_responses(search_id, ctx)
@@ -652,6 +655,7 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
                 state["slots"] = slot_states
                 _save_job_state(ctx.job_id, state)
                 try:
+                    ctx.phase("Requesting audio download", item=item_label)
                     result = client.enqueue_download(
                         username=source["username"],
                         filename=source["filename"],
@@ -671,7 +675,8 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
 
             try:
                 completed_file = _wait_batch(
-                    client, batch_id, source, downloads_root, destination, ctx, index - 1,
+                    client, batch_id, source, downloads_root, destination, ctx,
+                    index - 1, item_label,
                 )
             except tasks.TaskCancelled:
                 try:
@@ -683,6 +688,7 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
             ctx.check_cancelled()
             if completed_file.suffix.casefold() != source["extension"]:
                 raise OSError("completed file extension differs from the selected source")
+            ctx.phase("Validating and staging downloaded audio", item=item_label)
             staged = _stage_copy(
                 completed_file,
                 staging_root,
@@ -699,6 +705,7 @@ def run(folder_id: int, release_id: str, ctx) -> dict:
                 skipped += 1
                 continue
             pinned = _pinned(album, slot, score=0.90)
+            ctx.phase("Queueing verified audio for ingest", item=item_label)
             job = pipeline.enqueue(staged, pinned_candidate=pinned)
             slot_state.update({
                 "staged_path": str(staged),

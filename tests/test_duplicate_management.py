@@ -16,6 +16,21 @@ from dragontag.app.main import app, require_auth
 from dragontag.app.models import LibraryFolder, Track
 
 
+class _Ctx:
+    def __init__(self):
+        self.phases = []
+        self.logs = []
+
+    def phase(self, message, *, item=None):
+        self.phases.append((message, item))
+
+    def log(self, line):
+        self.logs.append(line)
+
+    def check_cancelled(self):
+        pass
+
+
 def _isolated_store(path: Path):
     result = config._Store()
     result._settings_path = path
@@ -136,11 +151,20 @@ def test_duplicate_delete_removes_audio_sidecar_and_index_row(duplicate_library)
     root, _folder_id, track_ids = duplicate_library
     audio = root / "one.flac"
     sidecar = audio.with_suffix(".lrc")
-    sidecar.write_text("[00:01.00] lyric", encoding="utf-8")
+    sidecar.write_text("[00:01.00] PRIVATE_LYRIC_PAYLOAD", encoding="utf-8")
+    ctx = _Ctx()
 
-    result = duplicates.delete_duplicate_track(track_ids[0], expected_path=str(audio))
+    result = duplicates.delete_duplicate_track(
+        track_ids[0], expected_path=str(audio), ctx=ctx,
+    )
 
     assert result == {"path": str(audio), "sidecar_deleted": True}
+    assert [message for message, _item in ctx.phases] == [
+        "Checking duplicate deletion",
+        "Waiting to safely delete duplicate",
+        "Deleting duplicate audio",
+    ]
+    assert "PRIVATE_LYRIC_PAYLOAD" not in "\n".join(ctx.logs)
     assert not audio.exists()
     assert not sidecar.exists()
     assert (root / "two.flac").exists()
@@ -264,7 +288,10 @@ def test_duplicate_delete_requires_confirmation_and_runs_locked_job(
     assert queued.status_code == 303
     assert len(jobs) == 1
     assert (root / "one.flac").exists()
-    jobs[0](SimpleNamespace(check_cancelled=lambda: None, log=lambda _line: None))
+    jobs[0](SimpleNamespace(
+        check_cancelled=lambda: None, log=lambda _line: None,
+        phase=lambda *_args, **_kwargs: None,
+    ))
     assert not (root / "one.flac").exists()
 
 
@@ -292,7 +319,10 @@ def test_duplicate_delete_job_refuses_track_moved_after_confirmation(
         s.commit()
 
     with pytest.raises(ValueError, match="location changed"):
-        jobs[0](SimpleNamespace(check_cancelled=lambda: None, log=lambda _line: None))
+        jobs[0](SimpleNamespace(
+            check_cancelled=lambda: None, log=lambda _line: None,
+            phase=lambda *_args, **_kwargs: None,
+        ))
 
     assert moved_audio.exists()
     assert (root / "two.flac").exists()

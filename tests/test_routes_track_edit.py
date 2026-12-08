@@ -302,7 +302,11 @@ def test_fetch_lyrics_writes_and_updates_track(client, track, monkeypatch):
 
     def run_task(kind, name, fn):
         submitted.update(kind=kind, name=name)
-        fn(None)
+        fn(types.SimpleNamespace(
+            phase=lambda *_args, **_kwargs: None,
+            check_cancelled=lambda: None,
+            log=lambda *_args, **_kwargs: None,
+        ))
         return 321
 
     monkeypatch.setattr("dragontag.app.main.tasks.run_task", run_task)
@@ -380,7 +384,11 @@ def test_health_lyrics_fix_never_overwrites_existing_lyrics(track, monkeypatch):
     tid, _ = track
     monkeypatch.setattr(
         "dragontag.app.config.settings",
-        lambda: SimpleNamespace(lyrics_skip_existing=False),
+        lambda: SimpleNamespace(
+            lyrics_skip_existing=False,
+            lyrics_upgrade_native=True,
+            lyrics_fetch_native=True,
+        ),
     )
     monkeypatch.setattr(
         "dragontag.app.tagging.partial.read_lyrics_bundle",
@@ -392,6 +400,340 @@ def test_health_lyrics_fix_never_overwrites_existing_lyrics(track, monkeypatch):
     )
 
     assert fetch_lyrics_for_track(tid, only_missing=True) == "already_present"
+
+
+def test_folder_lyrics_fetch_counts_upgrades(track, monkeypatch):
+    from types import SimpleNamespace
+
+    from dragontag.app.library import actions
+
+    tid, _ = track
+    with session() as s:
+        folder_id = s.get(Track, tid).library_folder_id
+    messages = []
+    ctx = SimpleNamespace(
+        phase=lambda *_args, **_kwargs: None,
+        progress=lambda *_args, **_kwargs: None,
+        check_cancelled=lambda: None,
+        log=messages.append,
+    )
+    monkeypatch.setattr(
+        actions, "fetch_lyrics_for_track", lambda *_args, **_kwargs: "upgraded"
+    )
+
+    result = actions.fetch_lyrics_for_folder(folder_id, ctx=ctx)
+
+    assert result == {
+        "processed": 1, "fetched": 0, "upgraded": 1, "skipped_existing": 0,
+    }
+    assert any("1 upgraded" in line for line in messages)
+
+
+@pytest.mark.parametrize("suffix", [".flac", ".mp3", ".wav", ".m4a", ".mp4"])
+def test_fetch_lyrics_upgrades_matching_existing_text_and_keeps_advisory(
+    track, monkeypatch, suffix
+):
+    from types import SimpleNamespace
+
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+    from dragontag.app.tagging.lyrics_fetcher import LyricsResult
+
+    tid, original_path = track
+    path = original_path.with_suffix(suffix)
+    if path != original_path:
+        path.write_bytes(b"\x00audio")
+    line_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">Keep this text</p>'
+        '</div></body></tt>'
+    )
+    word_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">'
+        '<span begin="00:00:01.000" end="00:00:01.400">Keep</span> '
+        '<span begin="00:00:01.400" end="00:00:02.000">this text</span>'
+        '</p></div></body></tt>'
+    )
+    with session() as s:
+        row = s.get(Track, tid)
+        row.path = str(path)
+        row.advisory = 1
+        s.add(row)
+        s.commit()
+
+    monkeypatch.setattr(
+        "dragontag.app.config.settings",
+        lambda: SimpleNamespace(
+            lyrics_skip_existing=True,
+            lyrics_upgrade_native=True,
+            lyrics_fetch_native=True,
+        ),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda _path: ("Keep this text", line_ttml),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.has_ambiguous_sylt_timing",
+        lambda _path, _ttml=None: False,
+    )
+    lookup = {}
+
+    def fetch_result(**kwargs):
+        lookup.update(kwargs)
+        return LyricsResult("Keep this text", "test", "word", word_ttml)
+
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result", fetch_result
+    )
+    writes = []
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *args: writes.append(args),
+    )
+
+    assert fetch_lyrics_for_track(tid) == "upgraded"
+    assert lookup["native_only"] is True
+    assert writes == [(path, "Keep this text", None, word_ttml)]
+    with session() as s:
+        row = s.get(Track, tid)
+        assert row.advisory == 1
+
+
+@pytest.mark.parametrize(
+    "current_ttml",
+    [
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p '
+        'begin="00:00:01.000" end="00:00:02.000">'
+        '<span begin="00:00:01.000" end="00:00:02.000">native</span>'
+        '</p></div></body></tt>',
+        "not valid TTML",
+    ],
+)
+def test_fetch_lyrics_preserves_native_or_ambiguous_existing_timing(
+    track, monkeypatch, current_ttml
+):
+    from types import SimpleNamespace
+
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+
+    tid, _ = track
+    monkeypatch.setattr(
+        "dragontag.app.config.settings",
+        lambda: SimpleNamespace(
+            lyrics_skip_existing=False,
+            lyrics_upgrade_native=True,
+            lyrics_fetch_native=True,
+        ),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda _path: ("Keep this text", current_ttml),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **_kwargs: pytest.fail("native or ambiguous lyrics must not be replaced"),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *_args: pytest.fail("native or ambiguous lyrics must not be rewritten"),
+    )
+
+    assert fetch_lyrics_for_track(tid) == "already_present"
+
+
+@pytest.mark.parametrize("result_kind", ["miss", "wrong-text", "invalid-timing"])
+def test_failed_upgrade_preserves_existing_lyrics_and_advisory(
+    track, monkeypatch, result_kind
+):
+    from types import SimpleNamespace
+
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+    from dragontag.app.tagging.lyrics_fetcher import LyricsResult
+
+    tid, _ = track
+    with session() as s:
+        row = s.get(Track, tid)
+        row.advisory = 1
+        s.add(row)
+        s.commit()
+    monkeypatch.setattr(
+        "dragontag.app.config.settings",
+        lambda: SimpleNamespace(
+            lyrics_skip_existing=True,
+            lyrics_upgrade_native=True,
+            lyrics_fetch_native=True,
+        ),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda _path: ("Keep this text", None),
+    )
+    bad_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">'
+        '<span begin="00:00:02.000" end="00:00:01.000">Keep this text</span>'
+        '</p></div></body></tt>'
+    )
+    result = {
+        "miss": None,
+        "wrong-text": LyricsResult("Other text", "test", "word", bad_ttml),
+        "invalid-timing": LyricsResult("Keep this text", "test", "word", bad_ttml),
+    }[result_kind]
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **_kwargs: result,
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *_args: pytest.fail("failed upgrade must not write"),
+    )
+
+    assert fetch_lyrics_for_track(tid) == "already_present"
+    with session() as s:
+        assert s.get(Track, tid).advisory == 1
+
+
+def test_fetch_lyrics_upgrade_rechecks_embedded_lyrics_after_lookup(track, monkeypatch):
+    from types import SimpleNamespace
+
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+    from dragontag.app.tagging.lyrics_fetcher import LyricsResult
+
+    tid, _ = track
+    line_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">Keep this text</p>'
+        '</div></body></tt>'
+    )
+    word_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">'
+        '<span begin="00:00:01.000" end="00:00:02.000">Keep this text</span>'
+        '</p></div></body></tt>'
+    )
+    monkeypatch.setattr(
+        "dragontag.app.config.settings",
+        lambda: SimpleNamespace(
+            lyrics_skip_existing=True,
+            lyrics_upgrade_native=True,
+            lyrics_fetch_native=True,
+        ),
+    )
+    reads = iter([("Keep this text", line_ttml), ("User edit", None)])
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.read_lyrics_bundle",
+        lambda _path: next(reads),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **_kwargs: LyricsResult("Keep this text", "test", "word", word_ttml),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *_args: pytest.fail("changed lyrics must not be overwritten"),
+    )
+
+    assert fetch_lyrics_for_track(tid) == "already_present"
+
+
+def test_sylt_only_line_timing_is_ambiguous_for_upgrade(track, monkeypatch):
+    import wave
+    from types import SimpleNamespace
+
+    from mutagen.id3 import SYLT
+    from mutagen.wave import WAVE
+
+    from dragontag.app.library.actions import fetch_lyrics_for_track
+    from dragontag.app.tagging.lyrics_format import ttml_timing_level
+    from dragontag.app.tagging.partial import read_lyrics_bundle
+
+    tid, original_path = track
+    path = original_path.with_suffix(".wav")
+    with wave.open(str(path), "wb") as audio_file:
+        audio_file.setnchannels(1)
+        audio_file.setsampwidth(2)
+        audio_file.setframerate(8000)
+        audio_file.writeframes(b"\x00\x00" * 100)
+    audio = WAVE(str(path))
+    audio.add_tags()
+    audio.tags.add(
+        SYLT(
+            encoding=3,
+            lang="eng",
+            format=2,
+            type=1,
+            text=[("First line", 1000), ("Second line", 2000)],
+        )
+    )
+    audio.save()
+    with session() as s:
+        row = s.get(Track, tid)
+        row.path = str(path)
+        row.advisory = 1
+        s.add(row)
+        s.commit()
+
+    lyrics, synthesized_ttml = read_lyrics_bundle(path)
+    assert lyrics == "First line Second line"
+    assert ttml_timing_level(synthesized_ttml) == "word"
+    monkeypatch.setattr(
+        "dragontag.app.config.settings",
+        lambda: SimpleNamespace(
+            lyrics_skip_existing=True,
+            lyrics_upgrade_native=True,
+            lyrics_fetch_native=True,
+        ),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.lyrics_fetcher.fetch_result",
+        lambda **_kwargs: pytest.fail("ambiguous SYLT must not trigger an upgrade"),
+    )
+    monkeypatch.setattr(
+        "dragontag.app.tagging.partial.write_lyrics",
+        lambda *_args: pytest.fail("ambiguous SYLT timing must not be rewritten"),
+    )
+
+    assert fetch_lyrics_for_track(tid) == "already_present"
+
+
+@pytest.mark.parametrize(
+    ("items", "ambiguous"),
+    [
+        ([("First line", 1000), ("Second line", 2000)], False),
+        ([("First", 1000), ("line", 1500), ("Second line", 2000)], True),
+    ],
+)
+def test_sylt_with_line_ttml_must_match_its_timing(track, items, ambiguous):
+    import wave
+
+    from mutagen.id3 import SYLT, TXXX
+    from mutagen.wave import WAVE
+
+    from dragontag.app.tagging.partial import has_ambiguous_sylt_timing
+
+    _tid, original_path = track
+    path = original_path.with_suffix(".wav")
+    with wave.open(str(path), "wb") as audio_file:
+        audio_file.setnchannels(1)
+        audio_file.setsampwidth(2)
+        audio_file.setframerate(8000)
+        audio_file.writeframes(b"\x00\x00" * 100)
+    line_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:02.000">First line</p>'
+        '<p begin="00:00:02.000" end="00:00:03.000">Second line</p>'
+        '</div></body></tt>'
+    )
+    audio = WAVE(str(path))
+    audio.add_tags()
+    audio.tags.add(TXXX(encoding=3, desc="LYRICS_TTML", text=[line_ttml]))
+    audio.tags.add(SYLT(
+        encoding=3, lang="eng", format=2, type=1, text=items,
+    ))
+    audio.save()
+
+    assert has_ambiguous_sylt_timing(path, line_ttml) is ambiguous
 
 
 def test_cancelled_lyrics_lookup_does_not_write(track, monkeypatch):

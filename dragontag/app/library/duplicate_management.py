@@ -58,6 +58,8 @@ def delete_duplicate_track(
     from .filelock import paths_lock
     from .actions import duplicate_groups
 
+    if ctx:
+        ctx.phase("Checking duplicate deletion", item=Path(expected_path).name)
     with session() as s:
         track = s.get(Track, track_id)
         if not track:
@@ -115,6 +117,8 @@ def delete_duplicate_track(
         raise ValueError("Track is no longer in an active duplicate group.")
     locked_paths = [Path(track.path) for track in group]
     locked_paths.append(sidecar)
+    if ctx:
+        ctx.phase("Waiting to safely delete duplicate", item=audio.name)
     with paths_lock(locked_paths):
         validate_audio(root)
         with session() as s:
@@ -145,6 +149,7 @@ def delete_duplicate_track(
                 shared_sidecar = True
         if ctx:
             ctx.check_cancelled()
+            ctx.phase("Deleting duplicate audio", item=audio.name)
             ctx.log(f"Permanently deleting duplicate audio: {audio}")
         audio.unlink()
         sidecar_deleted = False

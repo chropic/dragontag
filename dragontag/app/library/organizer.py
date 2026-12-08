@@ -42,6 +42,8 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
     diverged: list[str] = []  # files left out of sync with the DB (loud failure)
     source_dirs: set[Path] = set()
 
+    if ctx:
+        ctx.phase("Loading tracks to organize")
     with session() as s:
         folder = s.get(LibraryFolder, folder_id)
         if not folder:
@@ -52,6 +54,7 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
         ).all()
 
     if ctx:
+        ctx.phase("Organizing library tracks", item=lib_root.name)
         ctx.progress(0, len(tracks))
     for i, track in enumerate(tracks, start=1):
         if ctx:
@@ -61,6 +64,8 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
         src = Path(track.path)
         if not src.exists():
             errors.append(f"missing: {src}")
+            if ctx:
+                ctx.log(f"Skipped missing track: {src.name}")
             continue
         try:
             tags = _track_to_tags(track)
@@ -74,6 +79,8 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
                 result = move(src, dest, overwrite=False)
                 if result.conflict:
                     errors.append(f"conflict: {src} -> {dest}")
+                    if ctx:
+                        ctx.log(f"Skipped move because destination exists: {src.name}")
                     continue
                 # The file has already moved on disk. ``Track.path`` is the
                 # only record of where it now lives, so if the DB update fails
@@ -95,6 +102,8 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
                         pass
                     if rolled_back:
                         errors.append(f"db-failed (rolled back): {src}")
+                        if ctx:
+                            ctx.log(f"Database update failed; rolled back move for {src.name}")
                     else:
                         # The DB write failed and the file could not be moved
                         # back (rollback raised, or ``src`` is now occupied):
@@ -107,6 +116,11 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
                         )
                         diverged.append(f"{src} -> {dest}")
                         errors.append(f"DIVERGED: file at {dest} but DB has {src}")
+                        if ctx:
+                            ctx.log(
+                                f"DIVERGED: {src.name} is at {dest.name}, "
+                                f"but the index still points to {src.name}"
+                            )
                     continue
                 move_lyric_sidecar(src, dest)
             moved += 1
@@ -117,10 +131,16 @@ def organize_folder(folder_id: int, ctx=None) -> dict:
             # the share is healthy.
             errors.append(f"destination unresolved (skipped): {src}: {e}")
             log.warning("organize: destination unresolved for %s: %s", src, e)
+            if ctx:
+                ctx.log(f"Skipped {src.name}: destination could not be safely resolved")
         except Exception as e:
             errors.append(f"error moving {src}: {e}")
             log.exception("organize: failed on %s", src)
+            if ctx:
+                ctx.log(f"Failed to organize {src.name}: {e}")
 
+    if ctx:
+        ctx.phase("Removing empty source directories", item=lib_root.name)
     removed_dirs = _prune_empty_dirs(source_dirs, lib_root)
 
     summary = {

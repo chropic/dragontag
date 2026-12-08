@@ -133,9 +133,25 @@ class TaskCtx:
             raise TaskCancelled()
 
     def log(self, line: str) -> None:
+        stamp = now_utc().strftime("%Y-%m-%d %H:%M:%S UTC")
         with self._lock:
-            self._lines.append(self._prefix + line.rstrip())
+            self._lines.extend(
+                f"{self._prefix}{part} [{stamp}]"
+                for part in (line.rstrip().splitlines() or [""])
+            )
         self._maybe_flush()
+
+    def phase(self, message: str, *, item: str | None = None) -> None:
+        """Log a phase boundary and persist it immediately."""
+        stamp = now_utc().strftime("%Y-%m-%d %H:%M:%S UTC")
+        with self._lock:
+            self._lines.extend(
+                f"{self._prefix}{part} [{stamp}]"
+                for part in (message.rstrip().splitlines() or [""])
+            )
+            if item is not None:
+                self._item = self._prefix + item
+        self._maybe_flush(force=True)
 
     def progress(self, current: int, total: int | None = None, item: str | None = None) -> None:
         with self._lock:
@@ -208,6 +224,7 @@ def run_task(
 
     def _run() -> None:
         try:
+            ctx.phase(f"Started: {name}", item=name)
             result = fn(ctx)
             ctx._maybe_flush(force=True)
             with session() as s:
@@ -220,13 +237,14 @@ def run_task(
                         # same byte cap as every TaskCtx log append so a single
                         # large library cannot create an unbounded SQLite row.
                         j.log = append_job_log(j.log, f"Result: {result}\n")
+                    finished_at = now_utc().strftime("%Y-%m-%d %H:%M:%S UTC")
+                    j.log = append_job_log(j.log, f"Task finished. [{finished_at}]\n")
                     j.updated_at = now_utc()
                     s.add(j)
                     s.commit()
         except TaskCancelled:
             log.info("task %s (%s) stopped by user", name, kind)
-            ctx.log("Stopped by user.")
-            ctx._maybe_flush(force=True)
+            ctx.phase("Stopped by user.")
             with session() as s:
                 j = s.get(Job, job_id)
                 if j:
@@ -236,12 +254,13 @@ def run_task(
                     s.commit()
         except Exception as e:
             log.exception("task %s (%s) failed", name, kind)
-            ctx._maybe_flush(force=True)
+            error = f"{e}\n{traceback.format_exc()}"
+            ctx.phase(f"Failed: {e or type(e).__name__}")
             with session() as s:
                 j = s.get(Job, job_id)
                 if j:
                     j.status = JobStatus.error
-                    j.error = f"{e}\n{traceback.format_exc()}"
+                    j.error = error
                     j.updated_at = now_utc()
                     s.add(j)
                     s.commit()

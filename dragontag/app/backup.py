@@ -99,7 +99,7 @@ def backups_dir() -> Path:
 
 
 @_serialized
-def create_backup() -> Path:
+def create_backup(ctx=None) -> Path:
     """Build, verify, and atomically publish a collision-safe backup.
 
     The temporary archive lives in the backup directory (not system ``/tmp``),
@@ -121,6 +121,8 @@ def create_backup() -> Path:
             # Consistent DB snapshot even while the app is writing.
             db_path = config / "dragontag.db"
             files: dict[str, str] = {}
+            if ctx:
+                ctx.phase("Creating a consistent database snapshot")
             if db_path.exists():
                 snap = staging / "dragontag.db"
                 src = sqlite3.connect(str(db_path))
@@ -134,6 +136,8 @@ def create_backup() -> Path:
                     src.close()
                 files["dragontag.db"] = _sha256(snap)
 
+            if ctx:
+                ctx.phase("Copying configuration state")
             for name in _CONFIG_FILES:
                 p = config / name
                 if p.exists():
@@ -159,17 +163,23 @@ def create_backup() -> Path:
                 dir=out_dir, delete=False,
             ) as temp:
                 temp_path = Path(temp.name)
+            if ctx:
+                ctx.phase("Building backup archive")
             with tarfile.open(temp_path, "w:gz") as tar:
                 tar.add(staging / "manifest.json", arcname="manifest.json")
                 for name in files:
                     tar.add(staging / name, arcname=name)
             with temp_path.open("rb+") as f:
                 os.fsync(f.fileno())
+            if ctx:
+                ctx.phase("Verifying backup archive")
             checked = validate_bundle(temp_path)
             checked["tmpdir"].cleanup()
 
         assert temp_path is not None
         with _backup_lock:
+            if ctx:
+                ctx.phase("Publishing verified backup")
             # A UUID makes collisions extraordinarily unlikely; link() still
             # supplies the actual no-overwrite guarantee if one occurs.
             while True:
@@ -181,6 +191,8 @@ def create_backup() -> Path:
                     continue
             temp_path.unlink()
             temp_path = None
+            if ctx:
+                ctx.phase("Applying backup retention")
             _prune_backups()
     finally:
         if temp_path is not None:
@@ -189,6 +201,8 @@ def create_backup() -> Path:
             except OSError:
                 log.warning("could not remove failed backup temporary file: %s", temp_path)
     log.info("backup written: %s", out)
+    if ctx:
+        ctx.log("Verified backup published.")
     return out
 
 

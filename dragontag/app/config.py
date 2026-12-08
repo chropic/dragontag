@@ -230,6 +230,9 @@ class UserSettings(BaseModel):
     # writes also carry the existing lyric text forward when no replacement is
     # found, so skipping a lookup never means deleting the current lyric.
     lyrics_skip_existing: bool = True
+    # Let the individual Fetch Lyrics action upgrade existing plain or
+    # line-synced lyrics when a verified native-timed match is available.
+    lyrics_upgrade_native: bool = False
 
     @field_validator("lyrics_fallback_providers", mode="before")
     @classmethod

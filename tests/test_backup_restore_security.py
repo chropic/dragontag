@@ -24,6 +24,18 @@ def _archive(path, entries):
                 tar.addfile(member)
 
 
+class _Ctx:
+    def __init__(self):
+        self.phases = []
+        self.logs = []
+
+    def phase(self, message, *, item=None):
+        self.phases.append((message, item))
+
+    def log(self, line):
+        self.logs.append(line)
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -102,6 +114,26 @@ def test_backup_names_do_not_collide_within_one_timestamp(monkeypatch):
     assert first != second
     assert first.exists()
     assert second.exists()
+
+
+def test_backup_reports_verified_phases_before_atomic_publication():
+    ctx = _Ctx()
+
+    path = bk.create_backup(ctx=ctx)
+
+    phases = [message for message, _item in ctx.phases]
+    assert phases == [
+        "Creating a consistent database snapshot",
+        "Copying configuration state",
+        "Building backup archive",
+        "Verifying backup archive",
+        "Publishing verified backup",
+        "Applying backup retention",
+    ]
+    assert phases.index("Verifying backup archive") < phases.index("Publishing verified backup")
+    assert path.is_file()
+    assert ctx.logs == ["Verified backup published."]
+    assert not any("password" in message or "acoustid.key" in message for message in phases)
 
 
 def test_operation_lock_is_reentrant_and_serializes_threads():

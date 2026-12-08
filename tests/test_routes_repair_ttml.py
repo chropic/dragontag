@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
@@ -65,8 +66,9 @@ def test_repair_ttml_queues_with_selected_folder_helpers(monkeypatch, tmp_path):
         assert (kind, name) == (
             "repair_ttml", f"Repair TTML timing (folder {folder_id})",
         )
-        run("task-context")
-        assert called == [(folder_id, "task-context")]
+        ctx = SimpleNamespace(phase=lambda *_args, **_kwargs: None)
+        run(ctx)
+        assert called == [(folder_id, ctx)]
 
         location = urlsplit(response.headers["location"])
         assert location.path == "/library/tools"

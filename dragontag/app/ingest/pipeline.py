@@ -290,6 +290,15 @@ def _append_log(job: Job, line: str) -> None:
     job.log = append_job_log(job.log, line.rstrip() + "\n")
 
 
+def _commit_phase_log(s: Session, job: Job, line: str) -> None:
+    """Persist a phase before a potentially slow call and release SQLite's writer."""
+    stamp = now_utc()
+    _append_log(job, f"{line} [{stamp.strftime('%Y-%m-%d %H:%M:%S UTC')}]")
+    job.updated_at = stamp
+    s.add(job)
+    s.commit()
+
+
 def is_track_protected(s: Session, path: Path) -> bool:
     """Check the live Track flag for either spelling of a path."""
     paths = {str(path)}
@@ -397,6 +406,7 @@ def _process_inner(s: Session, job: Job) -> None:
         from . import album as album_grouping
 
         election = None
+        _commit_phase_log(s, job, "Electing a MusicBrainz release for this album group")
         try:
             election = album_grouping.get_or_elect(job.group_key)
         except Exception:
@@ -427,6 +437,9 @@ def _process_inner(s: Session, job: Job) -> None:
                     f"('{election.release_doc.get('title')}') score={election.score:.3f}",
                 )
                 if election.score >= settings().score_threshold:
+                    _commit_phase_log(
+                        s, job, "Fetching album-group recording metadata from MusicBrainz"
+                    )
                     try:
                         tags = mbq.assemble_tags(
                             release_id=election.release_id,
@@ -481,6 +494,7 @@ def _process_inner(s: Session, job: Job) -> None:
     # path — a dry-run bulk re-tag of an already-tagged library must stay a
     # preview here too.
     if existing.get("mb_track_id") and existing.get("mb_album_id"):
+        _commit_phase_log(s, job, "Resolving existing MusicBrainz IDs")
         try:
             tags = mbq.assemble_tags(
                 release_id=existing["mb_album_id"],
@@ -497,6 +511,7 @@ def _process_inner(s: Session, job: Job) -> None:
             _append_log(job, "Existing MBIDs point to an unwanted compilation; searching again")
 
     # ----- step 2: MB text search -----
+    _commit_phase_log(s, job, "Searching MusicBrainz for candidates")
     cands = mbq.search_candidates(
         title=clues.get("title"),
         artist=clues.get("artist"),
@@ -507,10 +522,11 @@ def _process_inner(s: Session, job: Job) -> None:
 
     # ----- step 3: AcoustID fallback when text search came up empty -----
     if (not cands) and settings().acoustid_enabled:
-        _append_log(job, "Falling back to AcoustID fingerprint")
+        _commit_phase_log(s, job, "No MusicBrainz matches; searching AcoustID")
         for m in acid.lookup(src)[:3]:
             if not m.recording_id:
                 continue
+            _commit_phase_log(s, job, "Checking AcoustID match with MusicBrainz")
             try:
                 rec = mbq.fetch_recording(m.recording_id)
             except Exception:
@@ -518,6 +534,7 @@ def _process_inner(s: Session, job: Job) -> None:
             # AcoustID gives us a recording; we still need a release to
             # form a Candidate. Expand into the first few releases.
             for rel in (rec.get("release-list") or [])[:3]:
+                _commit_phase_log(s, job, "Checking MusicBrainz release for AcoustID match")
                 try:
                     full_rel = mbq.fetch_release(rel["id"])
                 except Exception:
@@ -587,6 +604,7 @@ def _process_inner(s: Session, job: Job) -> None:
         return
 
     # ----- step 6: fully resolve the chosen candidate -----
+    _commit_phase_log(s, job, "Fetching selected MusicBrainz metadata")
     try:
         tags = mbq.assemble_tags(release_id=best.release_id, recording_id=best.recording_id)
         if best.acoustid_id:
@@ -628,6 +646,7 @@ def _process_pinned_candidate(
         "album": pinned.get("album"),
     }
     job.candidates_json = {"items": [candidate], "pinned": pinned}
+    _commit_phase_log(s, job, "Fetching pinned MusicBrainz release metadata")
     try:
         tags = mbq.assemble_tags(
             release_id=release_id,
@@ -928,7 +947,9 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
         # CAA" (HTTP 404) returns None and is *not* an error: the job proceeds
         # art-less as before.
         try:
-            cover = fetch_for_release(tags.mb_album_id) if tags.mb_album_id else None
+            if tags.mb_album_id:
+                _commit_phase_log(s, job, "Fetching cover art from Cover Art Archive")
+                cover = fetch_for_release(tags.mb_album_id)
             # The release-group cover is shared across every edition in the group,
             # so it can bleed one album's art onto another. Only use it when the
             # user has explicitly opted in.
@@ -937,6 +958,7 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
                 and tags.mb_release_group_id
                 and settings().cover_allow_release_group_fallback
             ):
+                _commit_phase_log(s, job, "Checking Cover Art Archive release-group fallback")
                 cover = fetch_for_release_group(tags.mb_release_group_id)
         except requests.RequestException as e:
             # The remote CAA is unreachable, but a usable cover may be sitting
@@ -993,6 +1015,7 @@ def _commit_tag_path(s: Session, job: Job, src: Path, tags: TrackTags, *, score:
         from ..tagging import lyrics_fetcher
         from ..tagging.advisory import is_explicit
 
+        _commit_phase_log(s, job, "Fetching lyrics from configured providers")
         fetched = lyrics_fetcher.fetch_result(
             artist=tags.artist_display,
             title=tags.title,

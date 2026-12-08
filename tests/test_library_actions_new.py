@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import select
 
 from dragontag.app.db import session
 from dragontag.app.identify import musicbrainz
+from dragontag.app.library import actions
 from dragontag.app.main import app, require_auth
 from dragontag.app.models import Job, JobStatus, LibraryFolder, Track
 from dragontag.app.tagging import partial
@@ -148,13 +150,98 @@ def test_find_duplicates_groups_by_mbid_and_tags(folder):
     assert out["files"] == 4
 
 
+def test_library_actions_report_a_phase_when_there_is_no_work(folder, monkeypatch):
+    fid, _root = folder
+    monkeypatch.setattr(actions, "_find_replaygain_tool", lambda: None)
+
+    class Context:
+        def __init__(self):
+            self.phases = []
+
+        def phase(self, message, *, item=None):
+            self.phases.append((message, item))
+
+        def progress(self, *_args, **_kwargs):
+            pass
+
+        def check_cancelled(self):
+            pass
+
+        def log(self, _line):
+            pass
+
+    ctx = Context()
+    no_work_actions = (
+        ("extract covers", actions.extract_embedded_covers),
+        ("fetch covers", actions.fetch_covers_for_folder),
+        ("advisories", actions.tag_advisories_for_folder),
+        ("genres", actions.fix_genres_for_folder),
+        ("ReplayGain", actions.recompute_replaygain),
+        ("TTML repair", actions.repair_ttml_for_folder),
+        ("integrity", actions.verify_integrity),
+        ("tag validation", actions.validate_tags),
+        ("duplicates", actions.find_duplicates),
+        ("prune", actions.prune_library),
+        ("cleanup", actions.cleanup_library),
+        ("missing tracks", actions.find_missing_tracks),
+        ("health", actions.scan_health),
+    )
+
+    for name, action in no_work_actions:
+        before = len(ctx.phases)
+        action(fid, ctx)
+        assert len(ctx.phases) > before, f"{name} did not report a phase"
+
+
+def test_cover_fetch_reports_provider_phase_before_lookup(folder, monkeypatch):
+    fid, root = folder
+    _add_track(fid, root / "cover.flac", mb_album_id="release")
+    events = []
+    monkeypatch.setattr(
+        "dragontag.app.tagging.coverart.fetch_for_release",
+        lambda _release_id: events.append("provider") or None,
+    )
+
+    class Context:
+        def phase(self, message, *, item=None):
+            events.append(("phase", message, item))
+
+        def progress(self, *_args, **_kwargs):
+            pass
+
+        def check_cancelled(self):
+            pass
+
+        def log(self, _line):
+            pass
+
+    actions.fetch_covers_for_folder(fid, Context())
+
+    provider_index = events.index("provider")
+    assert any(
+        isinstance(event, tuple)
+        and event[0] == "phase"
+        and event[1] == "Fetching cover art from the Cover Art Archive"
+        for event in events[:provider_index]
+    )
+
+
 def test_queued_genre_action_log_is_visible_in_activity(client, folder, monkeypatch):
     fid, root = folder
     _add_track(fid, root / "genre.flac", mb_track_id="recording")
     failed_path = root / "genre-failed.flac"
     _add_track(fid, failed_path, mb_track_id="broken-recording")
+    logs_at_lookup = []
 
     def fetch_recording(recording_id):
+        with session() as s:
+            job = s.exec(
+                select(Job).where(
+                    Job.kind == "fix_genres",
+                    Job.original_name == f"Fix genres (folder {fid})",
+                ).order_by(Job.id.desc())
+            ).first()
+            logs_at_lookup.append(job.log if job else "")
         if recording_id == "broken-recording":
             raise RuntimeError("MusicBrainz unavailable")
         return {"tag-list": ["rock"]}
@@ -184,6 +271,8 @@ def test_queued_genre_action_log_is_visible_in_activity(client, folder, monkeypa
 
     try:
         assert status == JobStatus.done
+        assert logs_at_lookup
+        assert f"Fix genres for library folder {fid}" in logs_at_lookup[0]
         log_response = client.get(f"/jobs/{job_id}/log")
         assert log_response.status_code == 200
         visible_log = html.unescape(log_response.text)

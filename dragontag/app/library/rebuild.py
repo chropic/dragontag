@@ -195,6 +195,8 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
     commit together; an unreadable/unsafe root, suspicious mass disappearance,
     cancellation, or database error leaves the old index and snapshots intact.
     """
+    if ctx:
+        ctx.phase("Loading the current library index")
     cfg = settings()
     with session() as s:
         folders = s.exec(
@@ -212,6 +214,8 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
     if not folders:
         raise OSError("No configured library roots to rebuild")
 
+    if ctx:
+        ctx.phase("Validating configured library roots")
     roots_by_folder: dict[int, tuple[Path, Path, list[str]]] = {}
     resolved_roots: list[Path] = []
     for folder in folders:
@@ -233,9 +237,18 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
     present_by_folder: dict[int, set[str]] = {}
     directories: dict[Path, tuple[int, int, int, int]] = {}
     audio: list[tuple[int, Path, tuple[int, int, int, int]]] = []
-    for folder in folders:
+    for index, folder in enumerate(folders, start=1):
         if ctx:
             ctx.check_cancelled()
+            ctx.phase(
+                "Inventorying library files",
+                item=folder.label or Path(folder.path).name,
+            )
+            ctx.progress(
+                index - 1,
+                len(folders),
+                item=folder.label or Path(folder.path).name,
+            )
         present, found_audio, found_directories = _inventory_root(
             roots_by_folder[folder.id], cfg, ctx
         )
@@ -248,6 +261,8 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
     records: dict[str, tuple[int, dict]] = {}
     lock_paths = [path for _folder_id, path, _signature_value in audio]
     lock_paths.extend(Path(track.path) for track in old_tracks)
+    if ctx:
+        ctx.phase("Reading audio metadata", item=f"{len(audio)} audio file(s)")
     with filelock.paths_lock(lock_paths):
         for folder_id, path, expected_signature in audio:
             if ctx:
@@ -268,22 +283,40 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
 
         # Catch changes to early files while later files were being read, as
         # well as additions/removals during the walk.
-        for _, path, expected_signature in audio:
+        if ctx:
+            ctx.phase("Verifying the scanned library inventory")
+        for index, (_, path, expected_signature) in enumerate(audio, start=1):
             if ctx:
                 ctx.check_cancelled()
             if _path_signature(path) != expected_signature:
                 raise OSError(f"Library changed during rebuild: {path}")
-        for directory, expected_signature in directories.items():
+            if ctx:
+                ctx.progress(index, len(audio), item=path.name)
+        if ctx:
+            ctx.phase(
+                "Verifying scanned directories",
+                item=f"{len(directories)} director(ies)",
+            )
+        for index, (directory, expected_signature) in enumerate(
+            directories.items(), start=1
+        ):
             try:
                 current = directory.stat(follow_symlinks=False)
             except OSError as exc:
                 raise OSError(f"Library changed during rebuild: {directory}") from exc
             if _signature(current) != expected_signature:
                 raise OSError(f"Library changed during rebuild: {directory}")
+            if ctx:
+                ctx.progress(index, len(directories), item=directory.name)
 
         # Existing rows under intentionally excluded directories are not in
         # the inventory. Check them directly before deciding what to prune.
-        for track in old_tracks:
+        if ctx:
+            ctx.phase(
+                "Checking previously indexed paths",
+                item=f"{len(old_tracks)} track(s)",
+            )
+        for index, track in enumerate(old_tracks, start=1):
             if ctx:
                 ctx.check_cancelled()
             present = present_by_folder[track.library_folder_id]
@@ -298,9 +331,12 @@ def rebuild_library_index(ctx=None) -> dict[str, int]:
                 if S_ISLNK(info.st_mode):
                     raise OSError(f"Symbolic links are not safe in a rebuild inventory: {path}")
                 present.add(track.path)
+            if ctx:
+                ctx.progress(index, len(old_tracks), item=Path(track.path).name)
 
         if ctx:
             ctx.check_cancelled()
+            ctx.phase("Applying library index updates", item="library index")
 
         with session() as s, s.begin():
             # Claim the SQLite write transaction before validating the index.

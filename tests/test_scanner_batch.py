@@ -55,6 +55,25 @@ def _patch_reader(monkeypatch, bad: set[str]) -> None:
     monkeypatch.setattr(scanner, "read_existing", fake_read)
 
 
+class _Ctx:
+    def __init__(self):
+        self.phases = []
+        self.logs = []
+        self.progress_rows = []
+
+    def phase(self, message, *, item=None):
+        self.phases.append((message, item))
+
+    def log(self, line):
+        self.logs.append(line)
+
+    def progress(self, *args, **kwargs):
+        self.progress_rows.append((args, kwargs))
+
+    def check_cancelled(self):
+        pass
+
+
 def test_one_bad_file_does_not_drop_the_batch(folder, monkeypatch):
     fid, root = folder
     for n in ("a.flac", "b.flac", "c.flac"):
@@ -67,6 +86,27 @@ def test_one_bad_file_does_not_drop_the_batch(folder, monkeypatch):
     assert "a.flac" in persisted      # would be lost under the old rollback bug
     assert "c.flac" in persisted
     assert "b.flac" not in persisted
+
+
+def test_scan_logs_phases_and_does_not_copy_reader_error_payload(folder, monkeypatch):
+    fid, root = folder
+    _touch(root / "private.flac")
+    monkeypatch.setattr(
+        scanner,
+        "read_existing",
+        lambda _path: (_ for _ in ()).throw(RuntimeError("private lyric payload")),
+    )
+    ctx = _Ctx()
+
+    scanner.scan_folder(root, fid, ctx=ctx)
+
+    assert [message for message, _item in ctx.phases] == [
+        "Scanning library folder",
+        "Indexing discovered audio metadata",
+        "Pruning stale track rows",
+    ]
+    assert "Could not index private.flac" in ctx.logs
+    assert "private lyric payload" not in "\n".join(ctx.logs)
 
 
 def test_bad_file_in_a_multi_batch_run(folder, monkeypatch):

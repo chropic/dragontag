@@ -132,6 +132,13 @@
       </div>
       <div>
         <label class="flex min-h-11 items-center gap-3 text-base">
+          <input type="checkbox" name="lyrics_upgrade_native" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.lyrics_upgrade_native %}checked{% endif %}>
+          Upgrade existing lyrics to native timing
+        </label>
+        {{ hint("Fetch Lyrics upgrades only plain or line-synced lyrics when a verified native-timed match is available. Existing lyric text and advisory are kept; native or ambiguous timing is left alone.") }}
+      </div>
+      <div>
+        <label class="flex min-h-11 items-center gap-3 text-base">
           <input type="checkbox" name="cover_allow_release_group_fallback" class="h-4 w-4 accent-[#C7F0C7]" {% if settings.cover_allow_release_group_fallback %}checked{% endif %}>
           Allow release-group cover fallback
         </label>

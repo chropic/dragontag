@@ -41,6 +41,21 @@ def _response(username="peer"):
     }
 
 
+class _ActivityCtx:
+    def __init__(self):
+        self.phases = []
+        self.progress_rows = []
+
+    def phase(self, message, *, item=None):
+        self.phases.append((message, item))
+
+    def progress(self, *args, **kwargs):
+        self.progress_rows.append((args, kwargs))
+
+    def check_cancelled(self):
+        pass
+
+
 def test_album_completion_stays_disabled_until_all_configuration_is_ready(
     tmp_path, monkeypatch
 ):
@@ -151,6 +166,36 @@ def test_cancelled_stage_copy_leaves_source_and_published_staging_untouched(tmp_
 )
 def test_slskd_transfer_state_requires_a_terminal_outcome(state, expected):
     assert _transfer_outcome({"state": state}) == expected
+
+
+def test_waiting_for_slskd_logs_a_safe_transfer_phase(tmp_path, monkeypatch):
+    completed = tmp_path / "download.flac"
+    completed.write_bytes(b"audio")
+    source = {
+        "username": "peer",
+        "filename": "private/share/never-log-this.flac",
+        "size": 5,
+    }
+    client = SimpleNamespace(get_batch=lambda _batch_id: {
+        "transfers": [{
+            **source,
+            "state": "Completed, Succeeded",
+        }],
+    })
+    monkeypatch.setattr(
+        completion,
+        "_single_completed_file",
+        lambda *_args: completed,
+    )
+    ctx = _ActivityCtx()
+
+    result = completion._wait_batch(
+        client, "batch", source, tmp_path, "destination", ctx, 0, "Track 1",
+    )
+
+    assert result == completed
+    assert ctx.phases == [("Waiting for slskd transfer", "Track 1")]
+    assert "never-log-this" not in repr((ctx.phases, ctx.progress_rows))
 
 
 class _Response:
@@ -323,7 +368,11 @@ def test_completion_hands_off_one_pinned_copy_and_excludes_acquisition_paths(tmp
     assert handler._is_ignored(original)
     assert not handler._is_ignored(staging / "manual-drop.wav")
     seen = []
-    monkeypatch.setattr(scanner, "_flush_batch", lambda paths, _: seen.extend(paths))
+    monkeypatch.setattr(
+        scanner,
+        "_flush_batch",
+        lambda paths, _folder_id, ctx=None: seen.extend(paths),
+    )
     assert scanner.scan_folder(tmp_path, folder_id) == 1
     assert seen == [first]
     with session() as s:
